@@ -470,6 +470,46 @@ namespace osu.Game.Rulesets.Sticks.Tests
             ClockRate = 1,
         };
 
+        [Test]
+        public void TestSimulatedPerfectScoreFromMaximumStatisticsMatchesLiveSS()
+        {
+            var calculator = new SticksPerformanceCalculator();
+            SticksDifficultyAttributes attributes = performanceAttributes();
+
+            // Matches osu.Game.Beatmaps.BeatmapDifficultyCache.computeDifficulty, which builds a
+            // simulated perfect score for the post-song PerformanceBreakdownChart by copying
+            // ScoreProcessor.MaximumStatistics into Statistics with empty HitEvents.
+            var maximumStatistics = new Dictionary<HitResult, int>
+            {
+                [HitResult.Great] = attributes.AccuracyObjectCount,
+                [HitResult.SmallTickHit] = attributes.AccuracyObjectCount,
+                [HitResult.LargeTickHit] = attributes.TrackingObjectCount,
+                [HitResult.SliderTailHit] = attributes.TailObjectCount,
+            };
+
+            var simulatedPerfect = new ScoreInfo
+            {
+                Passed = true,
+                Accuracy = 1,
+                MaxCombo = attributes.MaxCombo,
+                Statistics = new Dictionary<HitResult, int>(maximumStatistics),
+                MaximumStatistics = maximumStatistics,
+            };
+
+            var simulated = (SticksPerformanceAttributes)calculator.Calculate(simulatedPerfect, attributes);
+            var liveSS = (SticksPerformanceAttributes)calculator.Calculate(perfectScore(attributes.TrackingObjectCount, 0, attributes.MaxCombo), attributes);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(simulated.Total, Is.EqualTo(liveSS.Total).Within(1e-7));
+                Assert.That(simulated.Mechanical, Is.EqualTo(liveSS.Mechanical).Within(1e-7));
+                Assert.That(simulated.Reading, Is.EqualTo(liveSS.Reading).Within(1e-7));
+                Assert.That(simulated.Control, Is.EqualTo(liveSS.Control).Within(1e-7));
+                Assert.That(simulated.Coordination, Is.EqualTo(liveSS.Coordination).Within(1e-7));
+                Assert.That(simulated.Accuracy, Is.EqualTo(liveSS.Accuracy).Within(1e-7));
+            });
+        }
+
         private static ScoreInfo perfectScore(int trackingHits = 20, int trackingMisses = 0, int maxCombo = 130) =>
             scoreWithHeadResults(100, 0, 0, 0, trackingHits, trackingMisses, 10, maxCombo);
 

@@ -264,9 +264,9 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
                 int maximumHeadWeight = score.MaximumStatistics.GetValueOrDefault(HitResult.Great)
                                         + score.MaximumStatistics.GetValueOrDefault(HitResult.SmallTickHit);
                 double fallbackHeadAccuracy = maximumHeadWeight > 0
-                    ? Math.Clamp((resultCount(score, HitResult.Great) * 300.0
-                                  + resultCount(score, HitResult.Ok) * 100.0
-                                  + resultCount(score, HitResult.Meh) * 50.0) / (maximumHeadWeight * 300.0), 0, 1)
+                    ? Math.Clamp((aggregateHeads.Great * 300.0
+                                  + aggregateHeads.Ok * 100.0
+                                  + aggregateHeads.Meh * 50.0) / (maximumHeadWeight * 300.0), 0, 1)
                     : aggregateHeads.Total > 0 ? aggregateHeads.Accuracy : Math.Clamp(score.Accuracy, 0, 1);
 
                 TimingAccuracy = timingEvents.Total > 0 ? timingEvents.Accuracy : fallbackHeadAccuracy;
@@ -525,7 +525,11 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
 
             private static ResultCounts resultCountsFromStatistics(ScoreInfo score) => new ResultCounts
             {
-                Great = resultCount(score, HitResult.Great),
+                // Lazer's BeatmapDifficultyCache constructs simulated perfect scores by copying
+                // ScoreProcessor.MaximumStatistics into Statistics, where the combo-neutral half of
+                // each head is recorded under SmallTickHit. Real plays emit Great/Ok/Meh/Miss on both
+                // halves and have SmallTickHit == 0.
+                Great = resultCount(score, HitResult.Great) + resultCount(score, HitResult.SmallTickHit),
                 Ok = resultCount(score, HitResult.Ok),
                 Meh = resultCount(score, HitResult.Meh),
                 Miss = resultCount(score, HitResult.Miss),

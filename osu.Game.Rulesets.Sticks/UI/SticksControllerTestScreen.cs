@@ -18,8 +18,7 @@ namespace osu.Game.Rulesets.Sticks.UI
 {
     internal partial class SticksControllerTestScreen : OsuScreen
     {
-        public override string Title => "Sticks controller test";
-
+        // Title is not overridden: osu! changed its type after 2026.1117.0, and one source has to build against both.
         public override bool HideOverlaysOnEnter => true;
 
         public override float BackgroundParallaxAmount => 0;

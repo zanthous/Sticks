@@ -48,7 +48,8 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                 try
                 {
                     SticksProfileScore score = Decode(payload);
-                    if (score.IsValid) scores[score.ScoreId] = score;
+                    if (score.IsValid && (!scores.TryGetValue(score.ScoreId, out var existing) || score.DifficultyVersion >= existing.DifficultyVersion))
+                        scores[score.ScoreId] = score;
                 }
                 catch (IOException) { }
             }
@@ -60,7 +61,7 @@ namespace osu.Game.Rulesets.Sticks.Profiles
             if (!score.IsValid) return false;
             lock (sync)
             {
-                if (read().Any(s => s.ScoreId == score.ScoreId)) return false;
+                if (read().Any(s => s.ScoreId == score.ScoreId && s.DifficultyVersion >= score.DifficultyVersion)) return false;
                 using Stream stream = storage.GetStream(filename, FileAccess.ReadWrite, FileMode.OpenOrCreate);
                 using var writer = new BinaryWriter(stream);
                 if (stream.Length == 0)

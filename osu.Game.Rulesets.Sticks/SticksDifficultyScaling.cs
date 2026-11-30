@@ -78,17 +78,23 @@ namespace osu.Game.Rulesets.Sticks
 
         /// <summary>
         /// Returns the mild OD contribution used by current osu!standard reading difficulty, normalised at OD 5.
-        /// Raw inverse hit-window scaling is intentionally not applied to the whole star rating.
+        /// Applied to Reading difficulty (using rate-adjusted effective OD) rather than multiplying all skills globally.
         /// </summary>
-        public static double OverallDifficultyMultiplier(float overallDifficulty)
+        public static double OverallDifficultyMultiplier(float overallDifficulty) =>
+            OverallDifficultyMultiplier((double)overallDifficulty);
+
+        /// <summary>
+        /// Returns the mild OD contribution used by current osu!standard reading difficulty, normalised at OD 5.
+        /// </summary>
+        public static double OverallDifficultyMultiplier(double overallDifficulty)
         {
-            static double standardReadingFactor(float od) => 0.825 + Math.Pow(Math.Max(0, od), 2.2) / 1125;
+            static double standardReadingFactor(double od) => 0.825 + Math.Pow(Math.Max(0, od), 2.2) / 1125;
 
             return standardReadingFactor(overallDifficulty) / standardReadingFactor(REFERENCE_OVERALL_DIFFICULTY);
         }
 
         /// <summary>
-        /// Returns the timing multiplier applied after combining the independent Sticks skills.
+        /// Returns the nominal timing multiplier for Reading difficulty.
         /// Angular precision is applied separately as a star adjustment, and approach rate
         /// is intentionally not part of this calculation.
         /// </summary>

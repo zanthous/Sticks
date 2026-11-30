@@ -74,7 +74,7 @@ See the [asset guide and importable example skin](Design/skinning.md).
 
 ## Build and install
 
-The default local build requires the .NET 10 SDK and uses the newest published osu! NuGet packages. Published releases provide separately named DLLs for the supported stable lazer and Tachyon versions; install the DLL matching the osu! version you use.
+The default local build requires the .NET 10 SDK and uses the osu! NuGet package version set in the project file, which must not be newer than the released client. Published releases provide separately named DLLs for the supported stable lazer and Tachyon versions; install the DLL matching the osu! version you use.
 
 ```powershell
 dotnet restore .\osu.Game.Rulesets.Sticks.sln

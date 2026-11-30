@@ -23,7 +23,7 @@ export function replayPolicy(env) {
 }
 
 async function selectedScore(env, rule, userId, mapId, scoreId, cap) {
-  return stmt(env, `WITH best AS (${topScoresSql}) SELECT best.*,u.username,d.title,d.artist,d.difficulty
+  return stmt(env, `WITH best AS (${topScoresSql}) SELECT best.*,u.username,d.title,d.artist,d.difficulty,d.standard_stars
     FROM best JOIN users u ON u.id=best.user_id LEFT JOIN map_details d ON d.map_id=best.map_id
     WHERE best.map_id=?5 AND best.score_id=?6`, rule.id, userId, rule.generation, cap, mapId, unhex(scoreId)).first();
 }
@@ -84,7 +84,7 @@ const existingReplay = (env, rule, userId, mapId, scoreId) => stmt(env, `SELECT 
 
 export async function uploadReplay(request, env, rule, userId, mapId, scoreId) {
   if (!env.REPLAYS) fail(503, "Replay storage is not configured");
-  if (rule.id !== "sticks") fail(400, "This ruleset has no replay codec");
+  if (!rule.replaysEnabled || rule.id !== "sticks") fail(400, "This ruleset has no replay codec");
   if (await authenticate(request, env) !== userId) fail(403, "You can only upload your own replays");
   const policy = replayPolicy(env);
   const score = await selectedScore(env, rule, userId, mapId, scoreId, policy.retainedPerPlayer);

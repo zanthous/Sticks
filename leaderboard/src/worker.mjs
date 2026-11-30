@@ -1,4 +1,4 @@
-import { HttpError, digest, random, integer, resolveRuleset, validateScore, eligible, unhex, scoreValues, upsertScoreSql, updateTotalSql } from "./policy.mjs";
+import { HttpError, digest, hex, random, integer, listRulesets, resolveRuleset, validateScore, eligible, unhex, scoreValues, upsertScoreSql, updateTotalSql } from "./policy.mjs";
 import { osuRequest, cachedLookup } from "./osu-api.mjs";
 import { authenticate, edgeLimit, fail, json, limit, now, requireNotBanned, stmt } from "./http.mjs";
 import { getTopPlays } from "./profiles.mjs";
@@ -36,22 +36,33 @@ async function publicToken(env) {
   });
 }
 
-async function getMap(env, id) {
-  return cachedLookup(env, `map:${id}`, () =>
-    stmt(env, "SELECT * FROM maps WHERE id=? AND checked_at>?", id, now() - 3600).first(),
-  async () => {
+async function getMap(env, id, expectedMd5 = null) {
+  return cachedLookup(env, `map:${id}`, async () => {
+    const cached = await stmt(env, "SELECT * FROM maps WHERE id=?", id).first();
+    if (!cached) return null;
+    const age = now() - cached.checked_at;
+    // Always respect the 1-hour cache so bogus hashes cannot force upstream calls; extend to 30 days
+    // for immutable Ranked/Approved maps whose checksum matches, eliminating osu! API churn during recalc.
+    if (age < 3600) return cached;
+    if ((cached.ranked === 1 || cached.ranked === 2) && expectedMd5 && hex(cached.md5) === expectedMd5 && age < 30 * 86400)
+      return cached;
+    return null;
+  }, async () => {
     const token = await publicToken(env);
     const map = await osuRequest(env, `/api/v2/beatmaps/${id}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
     if (map.id !== id || !/^[a-f0-9]{32}$/.test(map.checksum) || !integer(map.beatmapset_id, 1, 2147483647)) fail(503, "Invalid map metadata");
     const result = { id, set_id: map.beatmapset_id, md5: unhex(map.checksum), mode: map.mode_int, ranked: map.ranked, checked_at: now() };
     const text = value => typeof value === "string" ? value.slice(0, 256) : "";
+    const standardStars = typeof map.difficulty_rating === "number" && Number.isFinite(map.difficulty_rating) && map.difficulty_rating >= 0
+      ? map.difficulty_rating : null;
     await env.DB.batch([
       stmt(env, `INSERT INTO maps VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET set_id=excluded.set_id,
         md5=excluded.md5,mode=excluded.mode,ranked=excluded.ranked,checked_at=excluded.checked_at`,
         id, result.set_id, result.md5, result.mode, result.ranked, result.checked_at),
-      stmt(env, `INSERT INTO map_details VALUES(?,?,?,?) ON CONFLICT(map_id)
-        DO UPDATE SET title=excluded.title,artist=excluded.artist,difficulty=excluded.difficulty`,
-        id, text(map.beatmapset?.title), text(map.beatmapset?.artist), text(map.version)),
+      stmt(env, `INSERT INTO map_details(map_id,title,artist,difficulty,standard_stars) VALUES(?,?,?,?,?) ON CONFLICT(map_id)
+        DO UPDATE SET title=excluded.title,artist=excluded.artist,difficulty=excluded.difficulty,
+        standard_stars=COALESCE(excluded.standard_stars,map_details.standard_stars)`,
+        id, text(map.beatmapset?.title), text(map.beatmapset?.artist), text(map.version), standardStars),
     ]);
     return result;
   });
@@ -61,7 +72,7 @@ async function submit(request, env, rule) {
   const userId = await authenticate(request, env);
   await limit(env, `submit:${userId}`, 220, 3600);
   const score = validateScore(await body(request), userId, rule);
-  const map = await getMap(env, score.beatmapId);
+  const map = await getMap(env, score.beatmapId, score.sourceMd5);
   const approved = await stmt(env, "SELECT set_id FROM whitelisted_sets WHERE ruleset=? AND set_id=?", rule.id, score.beatmapSetId).first();
   if (!eligible(score, map, !!approved)) return json({ ruleset: rule.id, accepted: false });
   // Atomic upsert + aggregate avoids lost updates when two devices submit concurrently.
@@ -118,7 +129,7 @@ async function callback(request, url, env) {
   const user = await osuRequest(env, "/api/v2/me", { headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" } });
   if (user.id !== login.user_id) fail(403, "Sign in to the same osu! account you use in the game");
   // osu! includes is_restricted only for the signed-in account's own /me data. New accounts are welcome.
-  if (user.is_restricted === true) fail(403, "Restricted osu! accounts can't share Sticks scores");
+  if (user.is_restricted === true) fail(403, "Restricted osu! accounts can't share scores");
   await requireNotBanned(env, user.id);
   if (typeof user.username !== "string" || user.username.length > 64) fail(503, "Invalid user metadata");
   // Do not retain the player's osu! access or refresh tokens.
@@ -157,6 +168,20 @@ async function route(request, env) {
   const url = new URL(request.url), path = url.pathname;
   if (!env.PUBLIC_ORIGIN || new URL(env.PUBLIC_ORIGIN).origin !== url.origin) fail(503, "Leaderboard not configured");
   await edgeLimit(request, env, "API_RATE_LIMITER");
+  if (request.method === "GET" && path === "/v1/rulesets") {
+    if (url.search) fail(400, "Unexpected query parameters");
+    await edgeLimit(request, env, "READ_RATE_LIMITER");
+    const rulesets = listRulesets(env).map(rule => ({
+      id: rule.id,
+      name: rule.name,
+      generation: rule.generation,
+      ppVersion: rule.ppVersion,
+      difficultyVersion: rule.difficultyVersion,
+      ppVersions: rule.ppVersions,
+      replays: { enabled: !!env.REPLAYS && rule.replaysEnabled },
+    }));
+    return json({ rulesets });
+  }
   const top = path.match(/^\/v1\/rulesets\/([a-z][a-z0-9-]{0,31})\/users\/([1-9]\d{0,9})\/top$/);
   if (top && request.method === "GET") {
     const rule = resolveRuleset(env, top[1]), userId = Number(top[2]);
@@ -181,18 +206,38 @@ async function route(request, env) {
     if (resource !== "leaderboard" && url.search) fail(400, "Unexpected query parameters");
     if (request.method === "GET" && resource === "policy") {
       const sets = await stmt(env, "SELECT set_id FROM whitelisted_sets WHERE ruleset=? ORDER BY set_id", rule.id).all();
-      return json({ ruleset: rule.id, generation: rule.generation, difficultyVersion: rule.difficultyVersion,
-        whitelistedSets: sets.results.map(row => row.set_id), replays: { enabled: !!env.REPLAYS && rule.id === "sticks", ...replayPolicy(env) } });
+      return json({ ruleset: rule.id, name: rule.name, generation: rule.generation, ppVersion: rule.ppVersion, difficultyVersion: rule.difficultyVersion,
+        whitelistedSets: sets.results.map(row => row.set_id), replays: { enabled: !!env.REPLAYS && rule.replaysEnabled, ...replayPolicy(env) } });
     }
     if (request.method === "GET" && resource === "leaderboard") {
       await edgeLimit(request, env, "READ_RATE_LIMITER");
       const offset = Number(url.searchParams.get("offset") || 0);
-      if ([...url.searchParams.keys()].some(key => key !== "offset") || url.searchParams.getAll("offset").length > 1
+      const versionParam = url.searchParams.get("difficultyVersion");
+      if ([...url.searchParams.keys()].some(key => key !== "offset" && key !== "difficultyVersion")
+          || url.searchParams.getAll("offset").length > 1
+          || url.searchParams.getAll("difficultyVersion").length > 1
           || !integer(offset, 0, 10000)) fail(400, "Invalid page");
-      const result = await stmt(env, `SELECT t.user_id AS userId,u.username,t.pp FROM totals t JOIN users u ON u.id=t.user_id
-        WHERE t.ruleset=? AND t.generation=? AND t.pp>0 AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.user_id=t.user_id)
-        ORDER BY t.pp DESC,t.user_id LIMIT 50 OFFSET ?`, rule.id, rule.generation, offset).all();
-      return json({ ruleset: rule.id, entries: result.results.map((r, i) => ({ rank: offset + i + 1, ...r })) });
+      let selectedVersion = rule.ppVersions[0];
+      if (versionParam !== null) {
+        const requested = Number(versionParam);
+        if (!integer(requested, 1, 2147483647)) fail(400, "Invalid difficulty version");
+        selectedVersion = rule.ppVersions.find(v => v.difficultyVersion === requested);
+        if (!selectedVersion) fail(400, "Unsupported difficulty version");
+      }
+      const result = await stmt(env, `SELECT t.user_id AS userId,u.username,t.pp,t.difficulty_version AS difficultyVersion
+        FROM totals t JOIN users u ON u.id=t.user_id
+        WHERE t.ruleset=? AND t.generation=? AND t.difficulty_version=? AND t.pp>0
+          AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.user_id=t.user_id)
+        ORDER BY t.pp DESC,t.user_id LIMIT 50 OFFSET ?`, rule.id, rule.generation, selectedVersion.difficultyVersion, offset).all();
+      return json({
+        ruleset: rule.id, name: rule.name, generation: rule.generation,
+        ppVersion: selectedVersion.ppVersion, difficultyVersion: selectedVersion.difficultyVersion,
+        isCurrentVersion: selectedVersion.current, ppVersions: rule.ppVersions,
+        entries: result.results.map((r, i) => ({
+          rank: offset + i + 1, userId: r.userId, username: r.username, pp: r.pp,
+          difficultyVersion: r.difficultyVersion, isCurrentVersion: selectedVersion.current,
+        })),
+      });
     }
     if (request.method === "POST" && resource === "scores") return submit(request, env, rule);
   }

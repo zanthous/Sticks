@@ -506,6 +506,9 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 converter.UseCounterpoint = false;
             }
             IBeatmap converted = converter.Convert();
+            foreach (SticksHitObject hitObject in converted.HitObjects.Cast<SticksHitObject>())
+                hitObject.ApplyDefaults(converted.ControlPointInfo, converted.Difficulty);
+
             SticksDifficultyBreakdown difficulty = SticksDifficultyCalculator.CalculateDifficulty(
                 converted.HitObjects.Cast<SticksHitObject>(),
                 overallDifficulty: converted.Difficulty.OverallDifficulty);
@@ -525,6 +528,8 @@ namespace osu.Game.Rulesets.Sticks.Tests
                     ConversionMode = SticksConversionMode.Duet,
                     UseCounterpoint = true,
                 }.Convert().HitObjects.Cast<SticksHitObject>().ToArray();
+                foreach (SticksHitObject hitObject in previousCounterpoint)
+                    hitObject.ApplyDefaults(source.ControlPointInfo, source.Difficulty);
                 System.Func<SticksHitObject, string> shape = note =>
                     $"{note.GetType().Name}:{note.StartTime}:{note.Side}:{note.Angle}:"
                     + (note is SticksSlider slider ? $"{slider.Duration}:{slider.RepeatCount}:{string.Join(",", slider.SegmentArcAngles)}" : string.Empty);

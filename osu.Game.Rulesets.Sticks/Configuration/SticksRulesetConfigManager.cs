@@ -1,5 +1,6 @@
 using System;
 using osu.Framework.Allocation;
+using osu.Framework.Bindables;
 using osu.Framework.Graphics;
 using osu.Framework.Configuration.Tracking;
 using osu.Framework.Extensions;
@@ -15,12 +16,15 @@ namespace osu.Game.Rulesets.Sticks.Configuration
     {
         internal static bool DisableBeatmapHitsoundsForConversion { get; private set; }
 
+        // Kept in a field: the setting holds its copies weakly, so a copy held nowhere else is collected
+        // and changes made in the settings then stop reaching conversion until the game restarts.
+        private readonly Bindable<bool> disableBeatmapHitsounds;
+
         public SticksRulesetConfigManager(SettingsStore settings, RulesetInfo ruleset)
             : base(settings, ruleset)
         {
-            GetBindable<bool>(SticksRulesetSetting.DisableBeatmapHitsounds).BindValueChanged(
-                value => DisableBeatmapHitsoundsForConversion = value.NewValue,
-                true);
+            disableBeatmapHitsounds = GetBindable<bool>(SticksRulesetSetting.DisableBeatmapHitsounds);
+            disableBeatmapHitsounds.BindValueChanged(value => DisableBeatmapHitsoundsForConversion = value.NewValue, true);
             MigrateLegacySettings();
         }
 

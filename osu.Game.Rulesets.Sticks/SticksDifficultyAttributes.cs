@@ -35,6 +35,13 @@ namespace osu.Game.Rulesets.Sticks
         public int AccuracyObjectCount { get; set; }
 
         /// <summary>
+        /// Number of timing-only click and slice heads out of <see cref="AccuracyObjectCount"/>.
+        /// These record their timing grade twice in score statistics, whereas directional heads
+        /// record timing and angle separately (and angle cannot produce Meh).
+        /// </summary>
+        public int ClickObjectCount { get; set; }
+
+        /// <summary>
         /// Number of non-tail tracking checkpoints which may break combo.
         /// </summary>
         public int TrackingObjectCount { get; set; }
@@ -49,6 +56,11 @@ namespace osu.Game.Rulesets.Sticks
         public double ClockRate { get; set; } = 1;
 
         public double MechanicalDifficultStrainCount { get; set; }
+
+        /// <summary>
+        /// Estimated number of mechanically relevant notes, matching osu!standard's SpeedNoteCount.
+        /// </summary>
+        public double MechanicalNoteCount { get; set; }
 
         public double ReadingDifficultStrainCount { get; set; }
 

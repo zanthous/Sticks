@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using NUnit.Framework;
 using osu.Framework.Testing;
 using osu.Game.Beatmaps;
@@ -35,7 +36,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
         {
             ScoreId = Guid.NewGuid(), UserId = 42, BeatmapId = map, BeatmapSetId = 10,
             SourceMd5 = "0123456789abcdef0123456789abcdef", PlayedAt = 1792417969000,
-            DifficultyVersion = 202609163, Rate = 1, PP = pp, Accuracy = 0.98, MaxCombo = 500,
+            DifficultyVersion = SticksDifficultyCalculator.CurrentVersion, Rate = 1, PP = pp, Accuracy = 0.98, MaxCombo = 500,
             TotalScore = 980000, ActivationThreshold = 0.97f, Ranked = true, MatchesPublishedMap = true,
             Judgements = Enumerable.Range(0, 16).ToArray(),
         };
@@ -334,6 +335,136 @@ namespace osu.Game.Rulesets.Sticks.Tests
             notify();
             Assert.That(notifications, Is.EqualTo(1));
             Assert.That(replayStore.TryRestore(new Score { ScoreInfo = score.ScoreInfo.DeepClone() }), Is.False);
+        }
+
+        [Test]
+        public void TestProfileStoreAllowsRecalculatedNewerVersionAndPrefersIt()
+        {
+            var store = new SticksProfileStore(storage);
+            var oldVersion = Entry(1, 180) with { DifficultyVersion = 202609163 };
+            var recalculated = oldVersion with { DifficultyVersion = SticksDifficultyCalculator.CurrentVersion, PP = 92.5 };
+
+            Assert.That(store.Append(oldVersion), Is.True);
+            Assert.That(store.Append(recalculated), Is.True);
+            Assert.That(store.Append(recalculated), Is.False);
+            Assert.That(store.Append(oldVersion), Is.False, "An older version for the same score must not overwrite a newer recalculation.");
+
+            var restored = store.Read().Single();
+            Assert.Multiple(() =>
+            {
+                Assert.That(restored.ScoreId, Is.EqualTo(oldVersion.ScoreId));
+                Assert.That(restored.DifficultyVersion, Is.EqualTo(SticksDifficultyCalculator.CurrentVersion));
+                Assert.That(restored.PP, Is.EqualTo(92.5));
+            });
+
+            using Stream file = storage.GetStream("ruleset-data/sticks/profile/scores.bin");
+            Assert.That(file.Length, Is.EqualTo(12 + 2 * SticksProfileStore.RecordSize), "Recalculation stays append-only in v1 format.");
+        }
+
+        [Test]
+        public void TestTopPlaysAndMergeIsolateLatestDifficultyVersion()
+        {
+            var oldPlay = Entry(2, 250) with { DifficultyVersion = 202609163 };
+            var newPlay = Entry(1, 90) with { DifficultyVersion = SticksDifficultyCalculator.CurrentVersion };
+
+            var top = SticksProfilePolicy.TopPlays(new[] { oldPlay, newPlay }, 42, emptyWhitelist);
+            Assert.That(top.Select(s => s.BeatmapId), Is.EqualTo(new[] { 1 }), "Unrecalculated old-version maps must not inflate the new-version total.");
+            Assert.That(SticksProfilePolicy.TotalPP(top), Is.EqualTo(90).Within(1e-8));
+
+            var pending = SticksProfilePolicy.RecordsNeedingRecalculation(new[] { oldPlay, newPlay }, 42, emptyWhitelist, SticksDifficultyCalculator.CurrentVersion);
+            Assert.That(pending.Select(s => s.ScoreId), Is.EqualTo(new[] { oldPlay.ScoreId }));
+
+            var merged = SticksProfilePolicy.Merge(new[] { newPlay }, new[] { oldPlay });
+            Assert.That(merged.Select(s => s.BeatmapId), Is.EqualTo(new[] { 1 }));
+        }
+
+        [Test]
+        public void TestStarCacheRoundTripAndValidation()
+        {
+            var cache = new SticksStarCache(storage);
+            cache.Set(SticksDifficultyCalculator.CurrentVersion, 1, Entry().SourceMd5, 5.73);
+            cache.Set(SticksDifficultyCalculator.CurrentVersion, 2, Entry().SourceMd5, double.NaN);
+            cache.Set(SticksDifficultyCalculator.CurrentVersion, 3, Entry().SourceMd5, -1);
+            cache.Set(SticksDifficultyCalculator.CurrentVersion, 4, Entry().SourceMd5, 105);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cache.TryGet(SticksDifficultyCalculator.CurrentVersion, 1, Entry().SourceMd5), Is.EqualTo(5.73).Within(1e-6));
+                Assert.That(cache.TryGet(202609163, 1, Entry().SourceMd5), Is.Null);
+                Assert.That(cache.TryGet(SticksDifficultyCalculator.CurrentVersion, 2, Entry().SourceMd5), Is.Null);
+                Assert.That(cache.TryGet(SticksDifficultyCalculator.CurrentVersion, 3, Entry().SourceMd5), Is.Null);
+                Assert.That(cache.TryGet(SticksDifficultyCalculator.CurrentVersion, 4, Entry().SourceMd5), Is.Null);
+            });
+        }
+
+        [Test]
+        public void TestRecalculatorSavesStarsPerCompletedMapOnMidBatchCancellation()
+        {
+            var store = new SticksProfileStore(storage);
+            string md5A = new string('a', 32);
+            string md5B = new string('b', 32);
+            var playA = Entry(1, 140) with { SourceMd5 = md5A, DifficultyVersion = 202611290 };
+            var playB = Entry(2, 160) with { SourceMd5 = md5B, DifficultyVersion = 202611290 };
+            store.Append(playA);
+            store.Append(playB);
+
+            SticksDifficultyAttributes attrs(double stars) => new SticksDifficultyAttributes
+            {
+                StarRating = stars,
+                MechanicalDifficulty = stars * 0.45,
+                ReadingDifficulty = stars * 0.35,
+                ControlDifficulty = stars * 0.25,
+                CoordinationDifficulty = stars * 0.2,
+                AccuracyObjectCount = 102,
+                ClickObjectCount = 0,
+                TrackingObjectCount = 100,
+                TailObjectCount = 102,
+                OverallDifficulty = 8,
+                ClockRate = 1,
+                MechanicalNoteCount = 102,
+                MechanicalDifficultStrainCount = 25,
+                ReadingDifficultStrainCount = 25,
+                ControlDifficultStrainCount = 15,
+                CoordinationDifficultStrainCount = 15,
+            };
+
+            using var cts = new CancellationTokenSource();
+            int seen = 0;
+
+            Assert.Throws<OperationCanceledException>(() => SticksProfileRecalculator.RecalculateMissing(
+                storage,
+                md5 =>
+                {
+                    if (++seen == 2)
+                    {
+                        cts.Cancel();
+                        cts.Token.ThrowIfCancellationRequested();
+                    }
+                    return md5 == md5A ? attrs(5.12) : attrs(6.34);
+                },
+                42, emptyWhitelist, cts.Token));
+
+            // Map A finished before cancellation: both its upgraded score and cached star rating must be persisted.
+            var afterCancel = store.Read().ToDictionary(s => s.BeatmapId);
+            var starCache = new SticksStarCache(storage);
+            Assert.Multiple(() =>
+            {
+                Assert.That(afterCancel[1].DifficultyVersion, Is.EqualTo(SticksDifficultyCalculator.CurrentVersion));
+                Assert.That(starCache.TryGet(SticksDifficultyCalculator.CurrentVersion, 1, md5A), Is.EqualTo(5.12).Within(1e-6),
+                    "Closing mid-batch must not leave an upgraded score without its cached star rating.");
+                Assert.That(afterCancel[2].DifficultyVersion, Is.EqualTo(202611290));
+                Assert.That(starCache.TryGet(SticksDifficultyCalculator.CurrentVersion, 2, md5B), Is.Null);
+            });
+
+            // Resuming completes Map B cleanly and caches its star rating too.
+            var resumed = SticksProfileRecalculator.RecalculateMissing(
+                storage, md5 => md5 == md5A ? attrs(5.12) : attrs(6.34), 42, emptyWhitelist);
+            Assert.Multiple(() =>
+            {
+                Assert.That(resumed.RecalculatedMaps, Is.EqualTo(1));
+                Assert.That(resumed.RecalculatedScores, Is.EqualTo(1));
+                Assert.That(starCache.TryGet(SticksDifficultyCalculator.CurrentVersion, 2, md5B), Is.EqualTo(6.34).Within(1e-6));
+            });
         }
 
         private sealed class Subscription : IDisposable { public void Dispose() { } }

@@ -169,7 +169,7 @@ test("Workers runtime completes OAuth, verifies a map and stores the score using
     }
     assert.equal(url.pathname, "/api/v2/beatmaps/1");
     assert.equal(request.headers.get("authorization"), "Bearer public-token");
-    return Response.json({ id: 1, beatmapset_id: 10, checksum: md5, mode_int: 0, ranked: 1,
+    return Response.json({ id: 1, beatmapset_id: 10, checksum: md5, mode_int: 0, ranked: 1, difficulty_rating: 5.75,
       version: "Expert", beatmapset: { title: "Runtime song", artist: "Runtime artist" } });
   });
 
@@ -182,15 +182,23 @@ test("Workers runtime completes OAuth, verifies a map and stores the score using
   const accepted = await readOk(await call("/v1/rulesets/sticks/scores", {
     scoreId: "1".repeat(32), userId: 42, beatmapId: 1, beatmapSetId: 10, sourceMd5: md5,
     playedAt: Date.now() - 10000, generation: policy.generation, difficultyVersion: policy.difficultyVersion,
-    mods: 0, rate: 1, pp: 100, accuracy: 0.98, maxCombo: 500, totalScore: 980000, activationThreshold: 0.97,
+    mods: 0, rate: 1, pp: 100, starRating: 6.12, accuracy: 0.98, maxCombo: 500, totalScore: 980000, activationThreshold: 0.97,
     judgements: [100, 2, 0, 0, 100, 2, 0, 0, 0, 0, 0, 0, 100, 0, 2, 0],
   }, { Authorization: `Bearer ${session.token}` }));
   assert.deepEqual(accepted, { ruleset: "sticks", accepted: true });
   const ranking = await readOk(await call("/v1/rulesets/sticks/leaderboard"));
-  assert.deepEqual(ranking.entries, [{ rank: 1, userId: 42, username: "Runtime test", pp: 100 }]);
+  assert.deepEqual(ranking.entries, [{
+    rank: 1, userId: 42, username: "Runtime test", pp: 100,
+    difficultyVersion: policy.difficultyVersion, isCurrentVersion: true,
+  }]);
   const top = await readOk(await call("/v1/rulesets/sticks/users/42/top"));
   assert.equal(top.entries[0].title, "Runtime song");
   assert.equal(top.entries[0].difficulty, "Expert");
+  assert.equal(top.entries[0].starRating, 6.12);
+  assert.equal(top.entries[0].standardStarRating, 5.75);
+  const rulesets = await readOk(await call("/v1/rulesets"));
+  assert.equal(rulesets.rulesets[0].id, "sticks");
+  assert.equal(rulesets.rulesets[0].difficultyVersion, policy.difficultyVersion);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM service_tokens WHERE token='player-token'").first()).n, 0);
   assert.deepEqual(requests, ["/oauth/token", "/api/v2/me", "/oauth/token", "/api/v2/beatmaps/1"].map(path => "https://osu.ppy.sh" + path));
 });

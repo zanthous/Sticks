@@ -29,7 +29,9 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
 {
     // Position is zero-based and determines the pp weight. Artist and Difficulty are null when the beatmap is no longer installed.
     internal sealed record SticksProfilePlay(SticksProfileScore Score, int Position, RomanisableString Title, RomanisableString? Artist,
-                                             string? Difficulty, ScoreRank Rank, bool HasReplay);
+                                             string? Difficulty, ScoreRank Rank, bool HasReplay,
+                                             double? StarRating = null, bool IsStandardStarFallback = false, string RulesetName = "Sticks",
+                                             SticksLeaderboardClient.DisplayStat[]? DisplayStats = null, int? MissCountOverride = null);
 
     /// <summary>
     /// A top play laid out like lazer's weighted profile score row, with hit statistics in columns and a replay button.
@@ -76,42 +78,66 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
             var score = play.Score;
             bool counted = play.Position < 100;
             double weight = counted ? Math.Pow(0.95, play.Position) : 0;
-            string breakdown = judgementBreakdown(score.Judgements);
+            bool isSticksBreakdown = score.Judgements.Length == SticksProfileScore.JudgementCount
+                                     && string.Equals(play.RulesetName, "Sticks", StringComparison.OrdinalIgnoreCase);
+            string breakdown = isSticksBreakdown
+                ? judgementBreakdown(score.Judgements)
+                : displayStatBreakdown(play.DisplayStats);
+
+            int? missCount = play.MissCountOverride
+                             ?? (score.Judgements.Length == SticksProfileScore.JudgementCount ? score.MissCount : null);
+
+            var detailItems = new List<Drawable>();
+            if (play.StarRating is double sr && double.IsFinite(sr) && sr > 0)
+            {
+                detailItems.Add(new StarPill(sr, play.IsStandardStarFallback, play.RulesetName)
+                {
+                    Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
+                });
+            }
+
+            detailItems.Add(new OsuSpriteText
+            {
+                Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
+                Text = play.Difficulty ?? "Beatmap not installed",
+                Font = OsuFont.GetFont(size: 12), Colour = play.Difficulty != null ? colours.Yellow : colourProvider.Foreground1,
+            });
+            detailItems.Add(new DrawableDate(DateTimeOffset.FromUnixTimeMilliseconds(score.PlayedAt), 12)
+            {
+                Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft, Colour = colourProvider.Foreground1,
+            });
+            detailItems.Add(new OsuSpriteText
+            {
+                Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
+                Text = $"{score.MaxCombo:N0}x", Font = OsuFont.GetFont(size: 12, weight: FontWeight.SemiBold), Colour = colourProvider.Foreground1,
+            });
+            inlineMisses = missCount is int misses
+                ? new TooltipSpriteText
+                {
+                    Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
+                    Text = misses == 1 ? "1 miss" : $"{misses:N0} misses",
+                    Font = OsuFont.GetFont(size: 12, weight: FontWeight.SemiBold),
+                    Colour = misses > 0 ? colours.Red1 : colourProvider.Foreground1,
+                    TooltipText = breakdown,
+                }
+                : Empty();
+            detailItems.Add(inlineMisses);
 
             var details = new FillFlowContainer
             {
-                AutoSizeAxes = Axes.Both, Direction = FillDirection.Horizontal, Spacing = new Vector2(15, 0),
-                Children = new[]
-                {
-                    new OsuSpriteText
-                    {
-                        Text = play.Difficulty ?? "Beatmap not installed",
-                        Font = OsuFont.GetFont(size: 12), Colour = play.Difficulty != null ? colours.Yellow : colourProvider.Foreground1,
-                    },
-                    new DrawableDate(DateTimeOffset.FromUnixTimeMilliseconds(score.PlayedAt), 12) { Colour = colourProvider.Foreground1 },
-                    new OsuSpriteText
-                    {
-                        Text = $"{score.MaxCombo:N0}x", Font = OsuFont.GetFont(size: 12, weight: FontWeight.SemiBold), Colour = colourProvider.Foreground1,
-                    },
-                    inlineMisses = new TooltipSpriteText
-                    {
-                        Text = score.MissCount == 1 ? "1 miss" : $"{score.MissCount:N0} misses",
-                        Font = OsuFont.GetFont(size: 12, weight: FontWeight.SemiBold),
-                        Colour = score.MissCount > 0 ? colours.Red1 : colourProvider.Foreground1,
-                        TooltipText = breakdown,
-                    },
-                },
+                AutoSizeAxes = Axes.Both, Direction = FillDirection.Horizontal, Spacing = new Vector2(12, 0),
+                Children = detailItems,
             };
 
-            int[] values = Statistics(score);
+            var statCells = resolveStatCells(play, colours, colourProvider);
             statistics = new StatisticsBlock(breakdown)
             {
-                ChildrenEnumerable = stat_columns.Select((column, i) => cell(new OsuSpriteText
+                ChildrenEnumerable = statCells.Select(item => cell(new OsuSpriteText
                 {
-                    Anchor = Anchor.Centre, Origin = Anchor.Centre, Text = values[i].ToLocalisableString("N0"),
+                    Anchor = Anchor.Centre, Origin = Anchor.Centre, Text = item.Value.ToLocalisableString("N0"),
                     Font = OsuFont.GetFont(size: 14, weight: FontWeight.SemiBold),
-                    Colour = column.Colour(colours), Alpha = values[i] > 0 ? 1 : 0.35f,
-                }, column.Width, Anchor.Centre)),
+                    Colour = item.Colour, Alpha = item.Value > 0 ? 1 : 0.35f,
+                }, item.Width, Anchor.Centre)),
             };
 
             InternalChild = new ProfileItemContainer
@@ -203,6 +229,44 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
             return new[] { j[0] + j[8], j[1] + j[9], j[2] + j[10], score.MissCount, j[13] };
         }
 
+        private static (int Value, float Width, Color4 Colour)[] resolveStatCells(SticksProfilePlay play, OsuColour colours, OverlayColourProvider colourProvider)
+        {
+            if (play.DisplayStats is { Length: > 0 } custom)
+            {
+                return custom.Select(stat => (stat.Value, columnWidth(stat.Label), toneColour(stat.Tone, colours, colourProvider))).ToArray();
+            }
+
+            if (play.Score.Judgements.Length == SticksProfileScore.JudgementCount)
+            {
+                int[] values = Statistics(play.Score);
+                return stat_columns.Select((column, i) => (values[i], column.Width, column.Colour(colours))).ToArray();
+            }
+
+            return Array.Empty<(int, float, Color4)>();
+        }
+
+        private static float columnWidth(string label) => label.ToUpperInvariant() switch
+        {
+            "GREAT" or "BREAKS" or "PERF" => 52,
+            "OK" or "MEH" or "MISS" or "HIT" => 40,
+            _ => Math.Clamp(label.Length * 8 + 16, 40, 64),
+        };
+
+        private static Color4 toneColour(string? tone, OsuColour colours, OverlayColourProvider colourProvider) => tone?.ToLowerInvariant() switch
+        {
+            "blue" => colours.Blue,
+            "green" => colours.Green,
+            "yellow" => colours.Yellow,
+            "red" => colours.Red1,
+            "orange" => colours.Orange1,
+            _ => colourProvider.Foreground1,
+        };
+
+        private static string displayStatBreakdown(SticksLeaderboardClient.DisplayStat[]? stats) =>
+            stats is { Length: > 0 }
+                ? string.Join('\n', stats.Select(s => string.IsNullOrEmpty(s.Description) ? $"{s.Label}: {s.Value:N0}" : $"{s.Label}: {s.Value:N0} · {s.Description}"))
+                : string.Empty;
+
         private static string judgementBreakdown(int[] j)
         {
             if (j.Length != SticksProfileScore.JudgementCount) return string.Empty;
@@ -212,6 +276,58 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
             lines.Add($"Tracking checkpoints: {j[12]:N0} hit · {j[13]:N0} missed");
             lines.Add($"Object ends: {j[14]:N0} hit · {j[15]:N0} missed");
             return string.Join('\n', lines);
+        }
+
+        public partial class StarPill : CircularContainer, IHasTooltip
+        {
+            public double StarRating { get; }
+            public bool IsStandardFallback { get; }
+            public LocalisableString TooltipText { get; }
+
+            public StarPill(double starRating, bool isStandardFallback, string rulesetName)
+            {
+                StarRating = starRating;
+                IsStandardFallback = isStandardFallback;
+                AutoSizeAxes = Axes.X;
+                Height = 15;
+                Masking = true;
+                TooltipText = isStandardFallback
+                    ? $"osu!standard difficulty: {starRating:0.00}★ ({rulesetName} rating unavailable)"
+                    : $"{rulesetName} difficulty: {starRating:0.00}★";
+            }
+
+            [BackgroundDependencyLoader]
+            private void load(OsuColour colours)
+            {
+                Color4 bg = colours.ForStarDifficulty(StarRating);
+                Color4 fg = StarRating >= 6.5 ? colours.Yellow : Color4.Black;
+
+                Children = new Drawable[]
+                {
+                    new Box { RelativeSizeAxes = Axes.Both, Colour = bg },
+                    new FillFlowContainer
+                    {
+                        Anchor = Anchor.Centre, Origin = Anchor.Centre, AutoSizeAxes = Axes.Both,
+                        Direction = FillDirection.Horizontal, Spacing = new Vector2(3, 0),
+                        Margin = new MarginPadding { Horizontal = 6 },
+                        Children = new Drawable[]
+                        {
+                            new SpriteIcon
+                            {
+                                Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
+                                Icon = FontAwesome.Solid.Star, Size = new Vector2(8), Colour = fg,
+                            },
+                            new OsuSpriteText
+                            {
+                                Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
+                                Text = IsStandardFallback ? $"{StarRating:0.00} std" : $"{StarRating:0.00}",
+                                Font = OsuFont.GetFont(size: 11, weight: FontWeight.Bold),
+                                Colour = fg, Shadow = false,
+                            },
+                        },
+                    },
+                };
+            }
         }
 
         // Rows and the header share this, so labels sit exactly over their values.
@@ -257,7 +373,20 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
         /// </summary>
         public partial class ColumnHeader : CompositeDrawable
         {
+            private readonly IReadOnlyList<SticksLeaderboardClient.DisplayStat>? customColumns;
+            private readonly bool useDefaultSticksColumns;
             private Drawable statistics = null!;
+
+            public ColumnHeader()
+                : this(null, useDefaultSticksColumns: true)
+            {
+            }
+
+            public ColumnHeader(IReadOnlyList<SticksLeaderboardClient.DisplayStat>? customColumns, bool useDefaultSticksColumns = false)
+            {
+                this.customColumns = customColumns;
+                this.useDefaultSticksColumns = useDefaultSticksColumns;
+            }
 
             [BackgroundDependencyLoader]
             private void load(OsuColour colours, OverlayColourProvider colourProvider)
@@ -270,11 +399,17 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
                     Text = text, Font = OsuFont.GetFont(size: 11, weight: FontWeight.Bold), Colour = colour, TooltipText = tooltip,
                 };
 
+                IEnumerable<Drawable> headerCells = customColumns is { Count: > 0 }
+                    ? customColumns.Select(c => cell(label(c.Label, toneColour(c.Tone, colours, colourProvider), c.Description), columnWidth(c.Label), Anchor.Centre))
+                    : useDefaultSticksColumns
+                        ? stat_columns.Select(column => cell(label(column.Label, column.Colour(colours), column.Description), column.Width, Anchor.Centre))
+                        : Array.Empty<Drawable>();
+
                 statistics = new FillFlowContainer
                 {
                     Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft, AutoSizeAxes = Axes.X, RelativeSizeAxes = Axes.Y,
                     Direction = FillDirection.Horizontal,
-                    ChildrenEnumerable = stat_columns.Select(column => cell(label(column.Label, column.Colour(colours), column.Description), column.Width, Anchor.Centre)),
+                    ChildrenEnumerable = headerCells,
                 };
 
                 InternalChildren = new Drawable[]

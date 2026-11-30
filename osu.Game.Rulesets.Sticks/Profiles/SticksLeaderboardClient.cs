@@ -11,10 +11,12 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using osu.Framework.Logging;
 using osu.Framework.Platform;
+using osu.Game.Beatmaps;
 using osu.Game.Rulesets.Sticks.Replays;
 
 namespace osu.Game.Rulesets.Sticks.Profiles
@@ -99,7 +101,9 @@ namespace osu.Game.Rulesets.Sticks.Profiles
             throw new InvalidOperationException("Sign-in timed out; try connecting again");
         }
 
-        public async Task Sync(int userId)
+        public Task Sync(int userId) => Sync(userId, null);
+
+        public async Task Sync(int userId, BeatmapManager? beatmaps)
         {
             if (!await syncLock.WaitAsync(0).ConfigureAwait(false)) return;
             try
@@ -107,26 +111,34 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                 var state = read();
                 if (!IsConnected(userId)) return;
                 var policy = await request<Policy>($"{ruleset_path}/policy").ConfigureAwait(false);
-                requireSticks(policy.Ruleset);
-                if (policy.Generation != SticksProfileScore.CurrentGeneration) throw new InvalidOperationException("Update Sticks to submit to the current leaderboard");
+                requireRuleset(policy.Ruleset, ruleset_id);
+                if (policy.Generation != SticksProfileScore.CurrentGeneration
+                    || (policy.DifficultyVersion > 0 && policy.DifficultyVersion != SticksDifficultyCalculator.CurrentVersion))
+                    throw new InvalidOperationException("Update Sticks to submit to the current leaderboard");
                 update(s => s.WhitelistedSets = policy.WhitelistedSets);
-                var records = new SticksProfileStore(root).Read();
                 var whitelist = new HashSet<int>(policy.WhitelistedSets);
-                var candidates = SticksProfilePolicy.TopPlays(records, userId, whitelist).Take(100).ToArray();
+                if (beatmaps != null)
+                    SticksProfileRecalculator.RecalculateMissing(root, beatmaps, userId, whitelist);
+                var records = new SticksProfileStore(root).Read();
+                var stars = new SticksStarCache(root).ReadAll();
+                var candidates = SticksProfilePolicy.TopPlays(records, userId, whitelist)
+                                                    .Where(s => policy.DifficultyVersion == 0 || s.DifficultyVersion == policy.DifficultyVersion)
+                                                    .Take(100)
+                                                    .ToArray();
                 foreach (var score in candidates)
                 {
                     if (!IsConnected(userId)) break;
-                    string key = $"{ruleset_id}:{score.Generation}:{score.BeatmapId}";
+                    string key = uploadKey(score);
                     if (state.Uploaded.TryGetValue(key, out Guid uploaded) && uploaded == score.ScoreId) continue;
+                    double? starRating = stars.TryGetValue(SticksStarCache.MakeKey(score.DifficultyVersion, score.BeatmapId, score.SourceMd5), out double sr)
+                        ? sr : null;
                     // Bounded, explicit fields. No score file, hit-event stream or replay is serialised.
-                    var submission = await request<Submission>($"{ruleset_path}/scores", new
-                    {
-                        scoreId = score.ScoreId.ToString("N"), score.UserId, score.BeatmapId, score.BeatmapSetId,
+                    var submission = await request<Submission>($"{ruleset_path}/scores", new ScorePayload(
+                        score.ScoreId.ToString("N"), score.UserId, score.BeatmapId, score.BeatmapSetId,
                         score.SourceMd5, score.PlayedAt, score.Generation, score.DifficultyVersion, score.Mods,
-                        score.Rate, score.PP, score.Accuracy, score.MaxCombo, score.TotalScore, score.ActivationThreshold,
-                        score.Judgements,
-                    }, state.Token).ConfigureAwait(false);
-                    requireSticks(submission.Ruleset);
+                        score.Rate, score.PP, starRating, score.Accuracy, score.MaxCombo, score.TotalScore, score.ActivationThreshold,
+                        score.Judgements), state.Token).ConfigureAwait(false);
+                    requireRuleset(submission.Ruleset, ruleset_id);
                     if (submission.Accepted)
                         update(s => { if (s.UserId == userId && s.Token == state.Token) s.Uploaded[key] = score.ScoreId; });
                 }
@@ -137,6 +149,9 @@ namespace osu.Game.Rulesets.Sticks.Profiles
             finally { syncLock.Release(); }
         }
 
+        private static string uploadKey(SticksProfileScore score) => $"{ruleset_id}:{score.Generation}:{score.DifficultyVersion}:{score.BeatmapId}";
+        private static string replayKey(SticksProfileScore score) => $"{ruleset_id}:{score.Generation}:{score.BeatmapId}";
+
         // Each accepted top play's recording is sent once. Recordings the service could never accept are not retried;
         // temporary refusals (busy, storage full, score still changing) are retried on a later sync.
         private async Task uploadReplays(int userId, string token, ReplayPolicy policy, IEnumerable<SticksProfileScore> plays)
@@ -146,16 +161,17 @@ namespace osu.Game.Rulesets.Sticks.Profiles
             {
                 if (!IsConnected(userId)) return;
                 var state = read();
-                string key = $"{ruleset_id}:{score.Generation}:{score.BeatmapId}";
-                if (!state.Uploaded.TryGetValue(key, out Guid accepted) || accepted != score.ScoreId) continue;
-                if (state.Replays.TryGetValue(key, out Guid handled) && handled == score.ScoreId) continue;
+                string uKey = uploadKey(score);
+                string rKey = replayKey(score);
+                if (!state.Uploaded.TryGetValue(uKey, out Guid accepted) || accepted != score.ScoreId) continue;
+                if (state.Replays.TryGetValue(rKey, out Guid handled) && handled == score.ScoreId) continue;
 
                 // Missing (replays disabled), an older recording format, longer or larger than allowed.
                 byte[]? raw = store.ReadForUpload(score.ScoreId, policy.MaxDurationSeconds * 1000.0);
                 byte[]? body = raw == null || raw.Length > policy.MaxRawBytes ? null : SticksReplayPackage.Compress(raw);
                 if (body == null || body.Length > policy.MaxCompressedBytes)
                 {
-                    markReplay(userId, token, key, score.ScoreId);
+                    markReplay(userId, token, rKey, score.ScoreId);
                     continue;
                 }
 
@@ -166,7 +182,7 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                     case 400:
                     case 413:
                     case 415:
-                        markReplay(userId, token, key, score.ScoreId);
+                        markReplay(userId, token, rKey, score.ScoreId);
                         break;
 
                     case 401:
@@ -196,17 +212,55 @@ namespace osu.Game.Rulesets.Sticks.Profiles
             return response.StatusCode;
         }
 
-        public async Task<TopPlays> GetTopPlays(int userId)
+        public async Task<RulesetSummary[]> GetRulesets()
         {
-            var page = await request<TopPlays>($"{ruleset_path}/users/{userId}/top?limit=100").ConfigureAwait(false);
-            requireSticks(page.Ruleset);
+            try
+            {
+                var response = await request<RulesetListResponse>("v1/rulesets").ConfigureAwait(false);
+                var items = response.Rulesets?.Where(r => isValidRulesetId(r.Id))
+                                             .Select(r =>
+                                             {
+                                                 int ppVer = r.PPVersion > 0 ? r.PPVersion : (r.Id == ruleset_id ? SticksDifficultyCalculator.DisplayVersion : 1);
+                                                 return new RulesetSummary(
+                                                     r.Id,
+                                                     string.IsNullOrWhiteSpace(r.Name) ? formatRulesetName(r.Id) : r.Name.Trim(),
+                                                     r.Generation,
+                                                     ppVer,
+                                                     r.DifficultyVersion,
+                                                     r.Replays?.Enabled ?? (r.Id == ruleset_id),
+                                                     normalizeVersions(r.PPVersions, ppVer, r.DifficultyVersion));
+                                             })
+                                             .ToArray();
+                if (items is { Length: > 0 }) return items;
+            }
+            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound)
+            {
+                // Older service without /v1/rulesets discovery.
+            }
+
+            return new[]
+            {
+                new RulesetSummary(ruleset_id, "Sticks", SticksProfileScore.CurrentGeneration,
+                    SticksDifficultyCalculator.DisplayVersion, SticksDifficultyCalculator.CurrentVersion, true),
+            };
+        }
+
+        public Task<TopPlays> GetTopPlays(int userId) => GetTopPlays(ruleset_id, userId);
+
+        public async Task<TopPlays> GetTopPlays(string rulesetId, int userId)
+        {
+            validateRulesetId(rulesetId);
+            var page = await request<TopPlays>($"v1/rulesets/{rulesetId}/users/{userId}/top?limit=100").ConfigureAwait(false);
+            requireRuleset(page.Ruleset, rulesetId);
             return page;
         }
 
         // Null when the service has no shared plays for this player.
-        public async Task<TopPlays?> FindTopPlays(int userId)
+        public Task<TopPlays?> FindTopPlays(int userId) => FindTopPlays(ruleset_id, userId);
+
+        public async Task<TopPlays?> FindTopPlays(string rulesetId, int userId)
         {
-            try { return await GetTopPlays(userId).ConfigureAwait(false); }
+            try { return await GetTopPlays(rulesetId, userId).ConfigureAwait(false); }
             catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound) { return null; }
         }
 
@@ -226,24 +280,71 @@ namespace osu.Game.Rulesets.Sticks.Profiles
             return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        public async Task<Player[]> GetPlayers(int offset)
+        public async Task<Player[]> GetPlayers(int offset) => (await GetLeaderboard(ruleset_id, offset).ConfigureAwait(false)).Entries;
+
+        public async Task<LeaderboardPage> GetLeaderboard(string rulesetId, int offset, int? difficultyVersion = null)
         {
-            var players = await request<Players>($"{ruleset_path}/leaderboard?offset={offset}").ConfigureAwait(false);
-            requireSticks(players.Ruleset);
-            return players.Entries;
+            validateRulesetId(rulesetId);
+            string query = difficultyVersion is int requestedVersion && requestedVersion > 0
+                ? $"offset={offset}&difficultyVersion={requestedVersion}"
+                : $"offset={offset}";
+            var players = await request<Players>($"v1/rulesets/{rulesetId}/leaderboard?{query}").ConfigureAwait(false);
+            requireRuleset(players.Ruleset, rulesetId);
+            bool isCurrent = players.IsCurrentVersion ?? true;
+            return new LeaderboardPage(
+                players.Ruleset,
+                string.IsNullOrWhiteSpace(players.Name) ? formatRulesetName(rulesetId) : players.Name.Trim(),
+                players.Generation,
+                players.PPVersion,
+                players.DifficultyVersion,
+                players.Entries ?? Array.Empty<Player>(),
+                isCurrent,
+                normalizeVersions(players.PPVersions, players.PPVersion, players.DifficultyVersion, isCurrent));
         }
 
-        private static void requireSticks(string ruleset)
+        private static PPVersionOption[] normalizeVersions(PPVersionOption[]? advertised, int ppVersion, int difficultyVersion, bool isCurrent = true)
         {
-            if (ruleset != ruleset_id) throw new InvalidDataException("The service returned data for a different ruleset.");
+            if (advertised is { Length: > 0 })
+            {
+                var valid = advertised.Where(v => v.PPVersion > 0 && v.DifficultyVersion > 0)
+                                      .GroupBy(v => v.DifficultyVersion)
+                                      .Select(g => g.First())
+                                      .OrderByDescending(v => v.Current)
+                                      .ThenByDescending(v => v.PPVersion)
+                                      .ThenByDescending(v => v.DifficultyVersion)
+                                      .ToArray();
+                if (valid.Length > 0) return valid;
+            }
+
+            if (ppVersion > 0 && difficultyVersion > 0)
+                return new[] { new PPVersionOption(ppVersion, difficultyVersion, isCurrent) };
+
+            return Array.Empty<PPVersionOption>();
         }
 
-        public static async Task TrySync(Storage storage, int userId)
+        private static bool isValidRulesetId(string? id) =>
+            !string.IsNullOrEmpty(id) && id.Length <= 32 && id[0] is >= 'a' and <= 'z'
+            && id.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-');
+
+        private static void validateRulesetId(string id)
+        {
+            if (!isValidRulesetId(id)) throw new ArgumentException("Invalid ruleset identifier.", nameof(id));
+        }
+
+        private static string formatRulesetName(string id) =>
+            string.IsNullOrEmpty(id) ? id : char.ToUpperInvariant(id[0]) + id[1..];
+
+        private static void requireRuleset(string ruleset, string expected)
+        {
+            if (ruleset != expected) throw new InvalidDataException("The service returned data for a different ruleset.");
+        }
+
+        public static async Task TrySync(Storage storage, int userId, BeatmapManager? beatmaps = null)
         {
             try
             {
                 var client = new SticksLeaderboardClient(storage);
-                if (client.IsConnected(userId)) await client.Sync(userId).ConfigureAwait(false);
+                if (client.IsConnected(userId)) await client.Sync(userId, beatmaps).ConfigureAwait(false);
             }
             catch (Exception e) { Logger.Log($"Sticks leaderboard sync deferred ({e.GetType().Name}); local scores are retained.", level: LogLevel.Important); }
         }
@@ -306,24 +407,51 @@ namespace osu.Game.Rulesets.Sticks.Profiles
 
         private sealed record LoginStart(string Id, string Url);
         private sealed record LoginComplete(bool Pending, int UserId, string Token, long Expires);
-        private sealed record Policy(string Ruleset, int Generation, int[] WhitelistedSets, ReplayPolicy? Replays);
+        private sealed record Policy(string Ruleset, string? Name, int Generation, int PPVersion, int DifficultyVersion, int[] WhitelistedSets, ReplayPolicy? Replays);
         private sealed record ReplayPolicy(bool Enabled, int RetainedPerPlayer, int MaxDurationSeconds, int MaxCompressedBytes, int MaxRawBytes);
         private sealed record Submission(string Ruleset, bool Accepted);
-        private sealed record Players(string Ruleset, Player[] Entries);
-        internal sealed record Player(int Rank, int UserId, string Username, double PP);
-        internal sealed record TopPlays(string Ruleset, TopPlayer Player, int Total, RemotePlay[] Entries);
-        internal sealed record TopPlayer(int UserId, string Username, double? PP);
+        private sealed record Players(string Ruleset, string? Name, int Generation, int PPVersion, int DifficultyVersion, Player[]? Entries,
+                                      bool? IsCurrentVersion = null, PPVersionOption[]? PPVersions = null);
+        private sealed record RulesetListResponse(RulesetListItem[]? Rulesets);
+        private sealed record RulesetListItem(string Id, string? Name, int Generation, int PPVersion, int DifficultyVersion, RulesetReplayFlag? Replays,
+                                              PPVersionOption[]? PPVersions = null);
+        private sealed record RulesetReplayFlag(bool Enabled);
+        private sealed record ScorePayload(
+            string ScoreId, int UserId, int BeatmapId, int BeatmapSetId, string SourceMd5, long PlayedAt,
+            int Generation, int DifficultyVersion, uint Mods, float Rate, double PP,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? StarRating,
+            double Accuracy, int MaxCombo, long TotalScore, float ActivationThreshold, int[] Judgements);
+
+        internal sealed record PPVersionOption(int PPVersion, int DifficultyVersion, bool Current);
+        internal sealed record RulesetSummary(string Id, string Name, int Generation, int PPVersion, int DifficultyVersion, bool ReplaysEnabled,
+                                              PPVersionOption[]? PPVersions = null);
+        internal sealed record LeaderboardPage(string Ruleset, string Name, int Generation, int PPVersion, int DifficultyVersion, Player[] Entries,
+                                               bool IsCurrentVersion = true, PPVersionOption[]? PPVersions = null);
+        internal sealed record Player(int Rank, int UserId, string Username, double PP, int DifficultyVersion = 0, bool? IsCurrentVersion = null)
+        {
+            public bool IsCurrent => IsCurrentVersion ?? true;
+        }
+        internal sealed record DisplayStat(string Label, int Value, string Tone, string Description);
+        internal sealed record TopPlays(string Ruleset, TopPlayer Player, int Total, RemotePlay[] Entries,
+                                        string? Name = null, int Generation = 0, int PPVersion = 0, int DifficultyVersion = 0);
+        internal sealed record TopPlayer(int UserId, string Username, double? PP, int DifficultyVersion = 0, bool? IsCurrentVersion = null)
+        {
+            public bool IsCurrent => IsCurrentVersion ?? true;
+        }
         internal sealed record RemotePlay(int? Rank, string ScoreId, int BeatmapId, int BeatmapSetId, string SourceMd5, long PlayedAt,
-                                          int Generation, double PP, double Accuracy, int MaxCombo, long TotalScore, float ActivationThreshold,
-                                          string? Title, string? Artist, string? Difficulty, int[] Judgements, RemoteReplay? Replay)
+                                          int Generation, double PP, double Accuracy, int MaxCombo, long TotalScore, float? ActivationThreshold,
+                                          string? Title, string? Artist, string? Difficulty, int[]? Judgements, RemoteReplay? Replay,
+                                          int DifficultyVersion = 0, double? StarRating = null, double? StandardStarRating = null,
+                                          int? MissCount = null, DisplayStat[]? DisplayStats = null)
         {
             // Shared plays have already passed the service's ranked, revision and generation checks.
             public SticksProfileScore ToScore(int userId) => new SticksProfileScore
             {
                 ScoreId = Guid.TryParseExact(ScoreId, "N", out Guid id) ? id : Guid.Empty, UserId = userId, BeatmapId = BeatmapId,
-                BeatmapSetId = BeatmapSetId, SourceMd5 = SourceMd5, PlayedAt = PlayedAt, Generation = Generation, PP = PP,
-                Accuracy = Accuracy, MaxCombo = MaxCombo, TotalScore = TotalScore, ActivationThreshold = ActivationThreshold,
-                Ranked = true, MatchesPublishedMap = true, Judgements = Judgements,
+                BeatmapSetId = BeatmapSetId, SourceMd5 = SourceMd5, PlayedAt = PlayedAt, Generation = Generation,
+                DifficultyVersion = DifficultyVersion, PP = PP, Accuracy = Accuracy, MaxCombo = MaxCombo, TotalScore = TotalScore,
+                ActivationThreshold = ActivationThreshold ?? 1f, Ranked = true, MatchesPublishedMap = true,
+                Judgements = Judgements ?? Array.Empty<int>(),
             };
         }
 

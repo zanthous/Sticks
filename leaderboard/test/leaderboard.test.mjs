@@ -570,8 +570,8 @@ test("the same player, map and score ID have independent PBs, totals and ranks p
   const a = await (await call(env, scopedPath("sticks", "leaderboard"))).json();
   const b = await (await call(env, scopedPath("test-mode", "leaderboard"))).json();
   assert.equal(a.ruleset, "sticks"); assert.equal(b.ruleset, "test-mode");
-  assert.deepEqual(a.entries, [{ rank: 1, userId: 42, username: "Player", pp: 150 }]);
-  assert.deepEqual(b.entries, [{ rank: 1, userId: 42, username: "Player", pp: 700 }]);
+  assert.deepEqual(a.entries, [{ rank: 1, userId: 42, username: "Player", pp: 150, difficultyVersion: 202609163, isCurrentVersion: true }]);
+  assert.deepEqual(b.entries, [{ rank: 1, userId: 42, username: "Player", pp: 700, difficultyVersion: 202609163, isCurrentVersion: true }]);
   assert.equal((await read(env, "SELECT * FROM scores")).results.length, 2);
   assert.equal((await read(env, "SELECT * FROM users")).results.length, 1);
 });
@@ -687,4 +687,192 @@ test("rulesets share successful beatmap lookups instead of multiplying osu! requ
       assert.equal((await call(env, scopedPath(ruleset, "scores"), score({ beatmapId: 2 }))).status, 200);
     assert.equal(calls, 1);
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("rulesets discovery, custom statLayout, starRating validation and osu!standard star capture", async () => {
+  const env = await setup(), originalFetch = globalThis.fetch;
+  env.RULESETS.fader = { name: "Fader", generation: 1, difficultyVersion: 202611290, judgementCount: 8, replays: false };
+  env.RULESETS.gear = {
+    name: "Gear", generation: 1, difficultyVersion: 202611290, judgementCount: 4, replays: false,
+    statLayout: [
+      { label: "HIT", indices: [0, 1], tone: "blue", description: "Good hits" },
+      { label: "MISS", indices: [3], tone: "red", isMiss: true, description: "Misses" },
+    ],
+  };
+  const listed = await (await call(env, "/v1/rulesets")).json();
+  assert.deepEqual(listed.rulesets.map(r => [r.id, r.name, r.replays.enabled]), [
+    ["sticks", "Sticks", false],
+    ["fader", "Fader", false],
+    ["gear", "Gear", false],
+  ]);
+
+  for (const badStar of [-0.1, 100.1, "5.5"])
+    assert.equal((await call(env, "/v1/rulesets/sticks/scores", score({ starRating: badStar }))).status, 400);
+
+  await cachePublicToken(env);
+  try {
+    globalThis.fetch = async () => Response.json({
+      id: 2, beatmapset_id: 10, checksum: md5, mode_int: 0, ranked: 1, difficulty_rating: 6.42,
+      version: "Extra", beatmapset: { title: "Title", artist: "Artist" },
+    });
+    assert.equal((await call(env, "/v1/rulesets/fader/scores", score({
+      beatmapId: 2, difficultyVersion: 202611290, starRating: 5.15, judgements: [80, 10, 5, 3, 2, 4, 20, 1],
+    }))).status, 200);
+    assert.equal((await call(env, "/v1/rulesets/gear/scores", score({
+      beatmapId: 2, difficultyVersion: 202611290, judgements: [50, 10, 5, 2],
+    }))).status, 200);
+  } finally { globalThis.fetch = originalFetch; }
+
+  const faderTop = await (await call(env, "/v1/rulesets/fader/users/42/top")).json();
+  assert.equal(faderTop.name, "Fader");
+  assert.equal(faderTop.entries[0].starRating, 5.15);
+  assert.equal(faderTop.entries[0].standardStarRating, 6.42);
+  assert.equal(faderTop.entries[0].missCount, 4);
+  assert.equal(faderTop.entries[0].displayStats[0].label, "PERF");
+  assert.equal(faderTop.entries[0].displayStats[0].value, 80);
+
+  const gearTop = await (await call(env, "/v1/rulesets/gear/users/42/top")).json();
+  assert.equal(gearTop.entries[0].starRating, null);
+  assert.equal(gearTop.entries[0].standardStarRating, 6.42);
+  assert.equal(gearTop.entries[0].missCount, 2);
+  assert.deepEqual(gearTop.entries[0].displayStats.map(s => [s.label, s.value]), [["HIT", 60], ["MISS", 2]]);
+});
+
+test("leaderboard shows only current difficultyVersion without mixing outdated players", async () => {
+  const env = await setup();
+  await env.DB.prepare("INSERT INTO users VALUES(43,'Upgraded')").bind().run();
+  const otherToken = "b".repeat(64);
+  await env.DB.prepare("INSERT INTO sessions VALUES(?,?,?)").bind(await digest(otherToken), 43, timestamp() + 3600).run();
+  await call(env, "/v1/rulesets/sticks/scores", score({ pp: 500 }));
+  await call(env, "/v1/rulesets/sticks/scores", score({ userId: 43, scoreId: "2".repeat(32), pp: 400 }), otherToken);
+
+  env.RULESETS.sticks.ppVersion = 2;
+  env.RULESETS.sticks.difficultyVersion = 202611291;
+  env.RULESETS.sticks.previousVersions = [{ ppVersion: 1, difficultyVersion: 202609163 }];
+  // Player 43 upgrades to the new PP version with lower recalculated PP (220 < 500).
+  assert.equal((await call(env, "/v1/rulesets/sticks/scores",
+    score({ userId: 43, scoreId: "2".repeat(32), difficultyVersion: 202611291, pp: 220 }), otherToken)).status, 200);
+
+  const rulesets = await (await call(env, "/v1/rulesets")).json();
+  assert.deepEqual(rulesets.rulesets[0].ppVersions, [
+    { ppVersion: 2, difficultyVersion: 202611291, current: true },
+    { ppVersion: 1, difficultyVersion: 202609163, current: false },
+  ]);
+
+  const board = await (await call(env, "/v1/rulesets/sticks/leaderboard")).json();
+  assert.equal(board.ppVersion, 2);
+  assert.equal(board.difficultyVersion, 202611291);
+  assert.equal(board.isCurrentVersion, true);
+  assert.deepEqual(board.ppVersions, [
+    { ppVersion: 2, difficultyVersion: 202611291, current: true },
+    { ppVersion: 1, difficultyVersion: 202609163, current: false },
+  ]);
+  assert.deepEqual(board.entries, [
+    { rank: 1, userId: 43, username: "Upgraded", pp: 220, difficultyVersion: 202611291, isCurrentVersion: true },
+  ]);
+
+  // Previous PP version leaderboard shows unconverted stragglers only.
+  const oldBoard = await (await call(env, "/v1/rulesets/sticks/leaderboard?difficultyVersion=202609163")).json();
+  assert.equal(oldBoard.ppVersion, 1);
+  assert.equal(oldBoard.difficultyVersion, 202609163);
+  assert.equal(oldBoard.isCurrentVersion, false);
+  assert.deepEqual(oldBoard.entries, [
+    { rank: 1, userId: 42, username: "Player", pp: 500, difficultyVersion: 202609163, isCurrentVersion: false },
+  ]);
+
+  // Unsupported difficulty versions are rejected.
+  assert.equal((await call(env, "/v1/rulesets/sticks/leaderboard?difficultyVersion=999999")).status, 400);
+
+  // Player 42's older profile remains intact until they recalculate.
+  const oldProfile = await (await call(env, "/v1/rulesets/sticks/users/42/top")).json();
+  assert.equal(oldProfile.ppVersion, 2);
+  assert.equal(oldProfile.difficultyVersion, 202611291);
+  assert.equal(oldProfile.player.difficultyVersion, 202609163);
+  assert.equal(oldProfile.player.isCurrentVersion, false);
+  assert.equal(oldProfile.entries.length, 1);
+});
+
+test("immutable Ranked/Approved map cache lasts 30 days on matching checksum without contacting osu!", async () => {
+  const env = await setup(), originalFetch = globalThis.fetch;
+  await cachePublicToken(env);
+  // Make map 1 (Ranked) 10 days old, and add map 2 (Unranked) also 10 days old.
+  const tenDaysAgo = timestamp() - 10 * 86400;
+  await env.DB.prepare("UPDATE maps SET checked_at=? WHERE id=1").bind(tenDaysAgo).run();
+  await env.DB.prepare("INSERT INTO maps VALUES(?,?,?,?,?,?)").bind(2, 10, unhex(md5), 0, 0, tenDaysAgo).run();
+  await env.DB.prepare("INSERT INTO whitelisted_sets VALUES('sticks',10)").bind().run();
+
+  let calls = 0;
+  try {
+    globalThis.fetch = async url => {
+      calls++;
+      return Response.json({ id: 2, beatmapset_id: 10, checksum: md5, mode_int: 0, ranked: 0 });
+    };
+    // Ranked map with matching checksum uses 30-day cache (0 upstream calls).
+    assert.equal((await (await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 1 }))).json()).accepted, true);
+    assert.equal(calls, 0);
+    // Unranked map older than 1 hour refreshes from osu!.
+    assert.equal((await (await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }))).json()).accepted, true);
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("migration 0006 rebuilds mixed-version totals from calculated_totals instead of keeping old weighted totals", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const initSqlJs = (await import("sql.js")).default;
+  const SQL = await initSqlJs();
+  const migDir = new URL("../migrations/", import.meta.url);
+  const files = readdirSync(migDir).filter(name => name.endsWith(".sql")).sort();
+  const pre0006 = files.filter(name => !name.startsWith("0006_"))
+    .map(name => readFileSync(new URL(name, migDir), "utf8")).join("\n");
+  const mig0006 = readFileSync(new URL("0006_versioned_pp_stars_modes.sql", migDir), "utf8");
+
+  const db = new Database();
+  db.db = new SQL.Database();
+  db.db.run("PRAGMA foreign_keys=ON;" + pre0006);
+
+  const env = {
+    DB: db,
+    PUBLIC_ORIGIN: "https://sticks.example",
+    RULESETS: { sticks: { generation: 1, ppVersion: 2, difficultyVersion: 202611291, judgementCount: 16 } },
+    OSU_CLIENT_ID: "1",
+    OSU_CLIENT_SECRET: "test-only",
+  };
+  for (const name of ["API_RATE_LIMITER", "READ_RATE_LIMITER", "DOWNLOAD_RATE_LIMITER"])
+    env[name] = { limit: async () => ({ success: true }) };
+
+  const judgements = new Uint8Array(64);
+  await db.prepare("INSERT INTO users VALUES(42,'MixedPlayer')").bind().run();
+  await db.prepare("INSERT INTO users VALUES(43,'IneligibleOnly')").bind().run();
+  await db.prepare("INSERT INTO maps VALUES(1,10,?,0,1,?)").bind(unhex(md5), timestamp()).run();
+  await db.prepare("INSERT INTO maps VALUES(2,10,?,0,1,?)").bind(unhex(md5), timestamp()).run();
+  await db.prepare("INSERT INTO maps VALUES(3,10,?,0,0,?)").bind(unhex(md5), timestamp()).run();
+
+  // Pre-0006 state: player 42 has a 100 pp old-version play and a 20 pp current-version play,
+  // with pre-0006 totals holding the mixed weighted total 100 + 20 * 0.95 = 119.
+  await db.prepare(`INSERT INTO scores(ruleset,user_id,map_id,generation,score_id,md5,played_at,difficulty_version,mods,rate,pp,accuracy,combo,total_score,activation,judgements)
+    VALUES('sticks',42,1,1,?,?,1000,202611290,0,1,100,0.98,500,980000,0.97,?)`).bind(unhex("1".repeat(32)), unhex(md5), judgements).run();
+  await db.prepare(`INSERT INTO scores(ruleset,user_id,map_id,generation,score_id,md5,played_at,difficulty_version,mods,rate,pp,accuracy,combo,total_score,activation,judgements)
+    VALUES('sticks',42,2,1,?,?,2000,202611291,0,1,20,0.95,200,900000,0.97,?)`).bind(unhex("2".repeat(32)), unhex(md5), judgements).run();
+  await db.prepare("INSERT INTO totals(ruleset,user_id,generation,pp) VALUES('sticks',42,1,119)").bind().run();
+
+  // Player 43 has only an unranked map score and a stale pre-migration total.
+  await db.prepare(`INSERT INTO scores(ruleset,user_id,map_id,generation,score_id,md5,played_at,difficulty_version,mods,rate,pp,accuracy,combo,total_score,activation,judgements)
+    VALUES('sticks',43,3,1,?,?,3000,202611291,0,1,50,0.95,200,900000,0.97,?)`).bind(unhex("3".repeat(32)), unhex(md5), judgements).run();
+  await db.prepare("INSERT INTO totals(ruleset,user_id,generation,pp) VALUES('sticks',43,1,50)").bind().run();
+
+  // Apply migration 0006 and verify totals and leaderboard both match calculated_totals (20 pp, not 119 pp).
+  db.db.run(mig0006);
+
+  const calc = (await read(env, "SELECT user_id, difficulty_version, pp FROM calculated_totals ORDER BY user_id")).results;
+  const totals = (await read(env, "SELECT user_id, difficulty_version, pp FROM totals ORDER BY user_id")).results;
+  assert.deepEqual(calc, [{ user_id: 42, difficulty_version: 202611291, pp: 20 }]);
+  assert.deepEqual(totals, [
+    { user_id: 42, difficulty_version: 202611291, pp: 20 },
+    { user_id: 43, difficulty_version: 0, pp: 0 },
+  ]);
+
+  const board = await (await call(env, "/v1/rulesets/sticks/leaderboard", undefined, "")).json();
+  assert.deepEqual(board.entries, [
+    { rank: 1, userId: 42, username: "MixedPlayer", pp: 20, difficultyVersion: 202611291, isCurrentVersion: true },
+  ]);
 });

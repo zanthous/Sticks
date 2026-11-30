@@ -7,6 +7,18 @@
   },
   "servers": [{ "url": "https://zankai-osu.zanthous.workers.dev" }],
   "paths": {
+    "/v1/rulesets": {
+      "get": {
+        "summary": "List enabled rulesets, active generations, PP versions and replay support",
+        "responses": {
+          "200": {
+            "description": "Enabled rulesets configured on the service. Clients discover additional gamemodes here without hardcoding them.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RulesetList" } } }
+          },
+          "429": { "$ref": "#/components/responses/limited" }
+        }
+      }
+    },
     "/v1/rulesets/{ruleset}/policy": {
       "parameters": [{ "$ref": "#/components/parameters/ruleset" }],
       "get": {
@@ -15,7 +27,7 @@
           "200": {
             "description": "Existing policy fields plus replays.enabled and the numeric limits from REPLAY_POLICY. Clients must read these rather than hardcoding the retention cap.",
             "content": { "application/json": { "example": {
-              "ruleset": "sticks", "generation": 1, "difficultyVersion": 202609163, "whitelistedSets": [],
+              "ruleset": "sticks", "name": "Sticks", "generation": 1, "ppVersion": 2, "difficultyVersion": 202611291, "whitelistedSets": [],
               "replays": {
                 "enabled": true, "retainedPerPlayer": 100, "maxDurationSeconds": 1800, "maxCompressedBytes": 4194304,
                 "maxRawBytes": 8388608, "maxStoredBytes": 8589934592,
@@ -24,6 +36,23 @@
               }
             } } }
           },
+          "429": { "$ref": "#/components/responses/limited" }
+        }
+      }
+    },
+    "/v1/rulesets/{ruleset}/leaderboard": {
+      "parameters": [{ "$ref": "#/components/parameters/ruleset" }],
+      "get": {
+        "summary": "Read ranked players for a ruleset",
+        "description": "Public read. Defaults to the active difficultyVersion so separate PP formulas are never mixed on the same page; pass an advertised previous difficultyVersion to view unconverted players.",
+        "parameters": [
+          { "in": "query", "name": "offset", "schema": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 0 } },
+          { "in": "query", "name": "difficultyVersion", "schema": { "type": "integer", "minimum": 1, "maximum": 2147483647 } }
+        ],
+        "responses": {
+          "200": { "description": "Leaderboard page", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Leaderboard" } } } },
+          "400": { "$ref": "#/components/responses/error" },
+          "404": { "$ref": "#/components/responses/error" },
           "429": { "$ref": "#/components/responses/limited" }
         }
       }
@@ -125,6 +154,8 @@
           "generation": { "type": "integer" }, "difficultyVersion": { "type": "integer" },
           "mods": { "const": 0 }, "rate": { "const": 1 },
           "pp": { "type": "number" }, "weightedPp": { "type": ["number", "null"] },
+          "starRating": { "type": ["number", "null"], "description": "Ruleset star rating reported at submission when available." },
+          "standardStarRating": { "type": ["number", "null"], "description": "osu!standard star rating cached from beatmap metadata as a fallback when ruleset starRating is absent." },
           "accuracy": { "type": "number", "minimum": 0, "maximum": 1 },
           "maxCombo": { "type": "integer" }, "totalScore": { "type": "integer" },
           "activationThreshold": { "type": "number" },
@@ -141,6 +172,20 @@
               "tail": { "$ref": "#/components/schemas/Hits" }
             }
           },
+          "displayStats": {
+            "type": ["array", "null"],
+            "description": "Generic labelled stat columns so clients can render any enabled ruleset without hardcoding its judgement layout.",
+            "items": {
+              "type": "object",
+              "required": ["label", "value", "tone", "description"],
+              "properties": {
+                "label": { "type": "string" },
+                "value": { "type": "integer" },
+                "tone": { "type": "string" },
+                "description": { "type": "string" }
+              }
+            }
+          },
           "replay": {
             "type": "object",
             "properties": {
@@ -151,9 +196,34 @@
           }
         }
       },
+      "PPVersion": { "type": "object", "required": ["ppVersion", "difficultyVersion", "current"], "properties": {
+        "ppVersion": { "type": "integer" }, "difficultyVersion": { "type": "integer" }, "current": { "type": "boolean" }
+      } },
+      "RulesetList": { "type": "object", "properties": {
+        "rulesets": { "type": "array", "items": { "type": "object", "properties": {
+          "id": { "type": "string" }, "name": { "type": "string" },
+          "generation": { "type": "integer" }, "ppVersion": { "type": "integer" }, "difficultyVersion": { "type": "integer" },
+          "ppVersions": { "type": "array", "items": { "$ref": "#/components/schemas/PPVersion" } },
+          "replays": { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+        } } }
+      } },
+      "Leaderboard": { "type": "object", "properties": {
+        "ruleset": { "type": "string" }, "name": { "type": "string" },
+        "generation": { "type": "integer" }, "ppVersion": { "type": "integer" }, "difficultyVersion": { "type": "integer" },
+        "isCurrentVersion": { "type": "boolean" },
+        "ppVersions": { "type": "array", "items": { "$ref": "#/components/schemas/PPVersion" } },
+        "entries": { "type": "array", "items": { "type": "object", "properties": {
+          "rank": { "type": "integer" }, "userId": { "type": "integer" }, "username": { "type": "string" },
+          "pp": { "type": "number" }, "difficultyVersion": { "type": "integer" }, "isCurrentVersion": { "type": "boolean" }
+        } } }
+      } },
       "TopPlays": { "type": "object", "properties": {
-        "ruleset": { "type": "string" }, "generation": { "type": "integer" },
-        "player": { "type": "object", "properties": { "userId": { "type": "integer" }, "username": { "type": "string" }, "pp": { "type": "number" } } },
+        "ruleset": { "type": "string" }, "name": { "type": "string" },
+        "generation": { "type": "integer" }, "ppVersion": { "type": "integer" }, "difficultyVersion": { "type": "integer" },
+        "player": { "type": "object", "properties": {
+          "userId": { "type": "integer" }, "username": { "type": "string" }, "pp": { "type": "number" },
+          "difficultyVersion": { "type": "integer" }, "isCurrentVersion": { "type": "boolean" }
+        } },
         "total": { "type": "integer", "maximum": 100 }, "offset": { "type": "integer" },
         "nextOffset": { "type": ["integer", "null"] },
         "entries": { "type": "array", "items": { "$ref": "#/components/schemas/Play" } }

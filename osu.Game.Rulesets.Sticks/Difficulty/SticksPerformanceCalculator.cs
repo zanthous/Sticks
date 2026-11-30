@@ -5,6 +5,7 @@ using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Difficulty.Utils;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Sticks.Objects;
+using osu.Game.Rulesets.Sticks.Profiles;
 using osu.Game.Rulesets.Sticks.Scoring;
 using osu.Game.Scoring;
 
@@ -27,7 +28,25 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
         protected override PerformanceAttributes CreatePerformanceAttributes(ScoreInfo score, DifficultyAttributes attributes)
         {
             var sticksAttributes = (SticksDifficultyAttributes)attributes;
-            var results = new ScoreResults(score, sticksAttributes);
+            return createPerformanceAttributes(new ScoreResults(score, sticksAttributes), sticksAttributes);
+        }
+
+        /// <summary>
+        /// Calculates performance directly from the exact per-channel judgement counts captured
+        /// in a profile score, reproducing live HitEvent performance without approximation.
+        /// </summary>
+        internal SticksPerformanceAttributes Calculate(SticksProfileScore profileScore, SticksDifficultyAttributes attributes)
+        {
+            if (profileScore == null)
+                throw new ArgumentNullException(nameof(profileScore));
+            if (attributes == null)
+                throw new ArgumentNullException(nameof(attributes));
+
+            return createPerformanceAttributes(ScoreResults.FromProfileScore(profileScore, attributes), attributes);
+        }
+
+        private static SticksPerformanceAttributes createPerformanceAttributes(ScoreResults results, SticksDifficultyAttributes sticksAttributes)
+        {
             SkillRatings ratings = calibrateSkillRatings(sticksAttributes);
 
             double mechanicalValue = computeMechanicalValue(ratings.Mechanical, results, sticksAttributes);
@@ -95,14 +114,17 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
             double value = DifficultyToPerformance(difficulty);
             value *= calculateMissPenalty(results.EffectiveMissCount, attributes.MechanicalDifficultStrainCount);
 
-            double? deviation = results.CalculateTimingDeviation();
-            if (deviation == null)
+            if (!results.HasTimingDistribution)
             {
-                // Scores produced without hit events cannot separate timing and angle result
-                // distributions. Preserve a useful value using standard's aim accuracy scaling.
+                // Scores with neither hit events nor per-grade statistics cannot estimate timing
+                // deviation. Preserve a useful value using standard's aim accuracy scaling.
                 value *= results.TimingAccuracy;
                 return value;
             }
+
+            double? deviation = results.CalculateTimingDeviation(attributes.MechanicalNoteCount);
+            if (deviation == null)
+                return 0;
 
             value *= calculateHighDeviationNerf(difficulty, deviation.Value);
 
@@ -218,11 +240,12 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
 
         private sealed class ScoreResults
         {
-            private readonly ResultCounts timing;
+            private readonly TimingDistribution timing;
             private readonly double greatHitWindow;
             private readonly double okHitWindow;
             private readonly double mehHitWindow;
 
+            public bool HasTimingDistribution => timing.Total > 0;
             public double TimingAccuracy { get; }
             public double AngleAccuracy { get; }
             public double HeadAccuracy { get; }
@@ -235,7 +258,7 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
             {
                 HitEvent[] events = score.HitEvents.ToArray();
 
-                timing = countResults(events.Where(isTimingEvent));
+                ResultCounts timingEvents = countResults(events.Where(isTimingEvent));
                 ResultCounts angle = countResults(events.Where(isAngleEvent));
                 ResultCounts aggregateHeads = resultCountsFromStatistics(score);
                 int maximumHeadWeight = score.MaximumStatistics.GetValueOrDefault(HitResult.Great)
@@ -246,16 +269,20 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
                                   + resultCount(score, HitResult.Meh) * 50.0) / (maximumHeadWeight * 300.0), 0, 1)
                     : aggregateHeads.Total > 0 ? aggregateHeads.Accuracy : Math.Clamp(score.Accuracy, 0, 1);
 
-                TimingAccuracy = timing.Total > 0 ? timing.Accuracy : fallbackHeadAccuracy;
+                TimingAccuracy = timingEvents.Total > 0 ? timingEvents.Accuracy : fallbackHeadAccuracy;
                 AngleAccuracy = angle.Total > 0 ? angle.Accuracy : fallbackHeadAccuracy;
                 ResultCounts clicks = countResults(events.Where(hitEvent => hitEvent.HitObject is SticksClick or SticksSlice));
-                double headWeight = timing.Total + angle.Total + clicks.Total;
+                double headWeight = timingEvents.Total + angle.Total + clicks.Total;
                 HeadAccuracy = headWeight > 0
-                    ? (timing.Accuracy * timing.Total + angle.Accuracy * angle.Total + clicks.Accuracy * clicks.Total) / headWeight
+                    ? (timingEvents.Accuracy * timingEvents.Total + angle.Accuracy * angle.Total + clicks.Accuracy * clicks.Total) / headWeight
                     : fallbackHeadAccuracy;
                 AccuracyObjectCount = attributes.AccuracyObjectCount > 0
                     ? attributes.AccuracyObjectCount
-                    : Math.Max(timing.Total, angle.Total);
+                    : Math.Max(timingEvents.Total, angle.Total);
+
+                timing = timingEvents.Total > 0
+                    ? TimingDistribution.FromCounts(timingEvents)
+                    : estimateTimingFromAggregateStatistics(aggregateHeads, attributes);
 
                 int trackingHits = events.Count(hitEvent => isTrackingEvent(hitEvent) && hitEvent.Result.IsHit());
                 int trackingMisses = events.Count(hitEvent => isTrackingEvent(hitEvent) && !hitEvent.Result.IsHit());
@@ -279,8 +306,8 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
                     ? (double)(trackingHits + tailHits) / trackingTotal
                     : 1;
 
-                double headMisses = timing.Total > 0
-                    ? timing.Miss
+                double headMisses = timingEvents.Total > 0
+                    ? timingEvents.Miss
                     : resultCount(score, HitResult.Miss) / 2.0;
                 EffectiveMissCount = calculateEffectiveMissCount(
                     score.MaxCombo,
@@ -290,24 +317,133 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
                     tailMisses,
                     attributes.TrackingObjectCount > 0 || trackingHits + trackingMisses > 0);
 
+                initializeHitWindows(attributes, out greatHitWindow, out okHitWindow, out mehHitWindow, out double rateOd);
+                RateAdjustedOverallDifficulty = rateOd;
+            }
+
+            private ScoreResults(ResultCounts timingCounts, ResultCounts angleCounts, ResultCounts clickCounts,
+                                 int trackingHits, int trackingMisses, int tailHits, int tailMisses,
+                                 int maxCombo, double fallbackAccuracy, SticksDifficultyAttributes attributes)
+            {
+                timing = TimingDistribution.FromCounts(timingCounts);
+                TimingAccuracy = timingCounts.Total > 0 ? timingCounts.Accuracy : fallbackAccuracy;
+                AngleAccuracy = angleCounts.Total > 0 ? angleCounts.Accuracy : fallbackAccuracy;
+
+                double headWeight = timingCounts.Total + angleCounts.Total + clickCounts.Total;
+                HeadAccuracy = headWeight > 0
+                    ? (timingCounts.Accuracy * timingCounts.Total
+                       + angleCounts.Accuracy * angleCounts.Total
+                       + clickCounts.Accuracy * clickCounts.Total) / headWeight
+                    : fallbackAccuracy;
+                AccuracyObjectCount = attributes.AccuracyObjectCount > 0
+                    ? attributes.AccuracyObjectCount
+                    : Math.Max(timingCounts.Total, angleCounts.Total);
+
+                int trackingTotal = trackingHits + trackingMisses + tailHits + tailMisses;
+                TrackingCompletion = trackingTotal > 0
+                    ? (double)(trackingHits + tailHits) / trackingTotal
+                    : 1;
+
+                EffectiveMissCount = calculateEffectiveMissCount(
+                    maxCombo,
+                    attributes.MaxCombo,
+                    timingCounts.Miss,
+                    trackingMisses,
+                    tailMisses,
+                    attributes.TrackingObjectCount > 0 || trackingHits + trackingMisses > 0);
+
+                initializeHitWindows(attributes, out greatHitWindow, out okHitWindow, out mehHitWindow, out double rateOd);
+                RateAdjustedOverallDifficulty = rateOd;
+            }
+
+            public static ScoreResults FromProfileScore(SticksProfileScore score, SticksDifficultyAttributes attributes)
+            {
+                int[] j = score.Judgements;
+                if (j == null || j.Length != SticksProfileScore.JudgementCount)
+                    throw new ArgumentException("Profile score judgements are incomplete.", nameof(score));
+
+                var clicks = new ResultCounts { Great = j[8], Ok = j[9], Meh = j[10], Miss = j[11] };
+                var timingCounts = new ResultCounts
+                {
+                    Great = j[0] + j[8],
+                    Ok = j[1] + j[9],
+                    Meh = j[2] + j[10],
+                    Miss = j[3] + j[11],
+                };
+                var angleCounts = new ResultCounts { Great = j[4], Ok = j[5], Meh = j[6], Miss = j[7] };
+
+                return new ScoreResults(
+                    timingCounts,
+                    angleCounts,
+                    clicks,
+                    j[12],
+                    j[13],
+                    j[14],
+                    j[15],
+                    score.MaxCombo,
+                    Math.Clamp(score.Accuracy, 0, 1),
+                    attributes);
+            }
+
+            private static void initializeHitWindows(SticksDifficultyAttributes attributes, out double greatWindow,
+                                                     out double okWindow, out double mehWindow, out double rateAdjustedOd)
+            {
                 double clockRate = double.IsFinite(attributes.ClockRate) && attributes.ClockRate > 0
                     ? attributes.ClockRate
                     : 1;
                 var hitWindows = new SticksHitWindows();
                 hitWindows.SetDifficulty(attributes.OverallDifficulty);
-                greatHitWindow = hitWindows.WindowFor(HitResult.Great) / clockRate;
-                okHitWindow = hitWindows.WindowFor(HitResult.Ok) / clockRate;
-                mehHitWindow = hitWindows.WindowFor(HitResult.Meh) / clockRate;
-                RateAdjustedOverallDifficulty = (79.5 - greatHitWindow) / 6;
+                greatWindow = hitWindows.WindowFor(HitResult.Great) / clockRate;
+                okWindow = hitWindows.WindowFor(HitResult.Ok) / clockRate;
+                mehWindow = hitWindows.WindowFor(HitResult.Meh) / clockRate;
+                rateAdjustedOd = (79.5 - greatWindow) / 6;
             }
 
-            public double? CalculateTimingDeviation()
+            private static TimingDistribution estimateTimingFromAggregateStatistics(ResultCounts aggregateHeads, SticksDifficultyAttributes attributes)
+            {
+                if (aggregateHeads.Total <= 0)
+                    return default;
+
+                // Every head (both directional and click/slice) records two judgements in Statistics.
+                // Both components of a missed head record Miss, so Miss / 2 is exact. Directional angle
+                // can never produce Meh, whereas clicks/slices record timing Meh twice.
+                double observedHeads = aggregateHeads.Total / 2.0;
+                double timingMiss = aggregateHeads.Miss / 2.0;
+                double hitHeads = Math.Max(0, observedHeads - timingMiss);
+                double clickFraction = attributes.AccuracyObjectCount > 0
+                    ? Math.Clamp((double)attributes.ClickObjectCount / attributes.AccuracyObjectCount, 0, 1)
+                    : 0;
+                double timingMeh = Math.Min(hitHeads, aggregateHeads.Meh / (1 + clickFraction));
+                double remainingHits = Math.Max(0, hitHeads - timingMeh);
+                double rawGreatAndOk = aggregateHeads.Great + aggregateHeads.Ok;
+                double timingGreat = rawGreatAndOk > 0 ? remainingHits * aggregateHeads.Great / rawGreatAndOk : 0;
+                double timingOk = rawGreatAndOk > 0 ? remainingHits * aggregateHeads.Ok / rawGreatAndOk : 0;
+
+                return new TimingDistribution(timingGreat, timingOk, timingMeh, timingMiss);
+            }
+
+            public double? CalculateTimingDeviation(double mechanicalNoteCount)
             {
                 if (timing.Great + timing.Ok + timing.Meh <= 0)
                     return null;
 
-                double n = Math.Max(1, timing.Great + timing.Ok);
-                double p = timing.Great / n;
+                // Match osu!standard's worst-case speed-note allocation using observed timing hits so
+                // partial records cannot manufacture Greats that were never recorded.
+                double observedTimingHits = timing.Total;
+                double baseRelevantCount = Math.Clamp(mechanicalNoteCount, 0, observedTimingHits);
+                double relevantNoteCount = baseRelevantCount + (observedTimingHits - baseRelevantCount) * 0.1;
+
+                double relevantCountMiss = Math.Min(timing.Miss, relevantNoteCount);
+                double relevantCountMeh = Math.Min(timing.Meh, relevantNoteCount - relevantCountMiss);
+                double relevantCountOk = Math.Min(timing.Ok, relevantNoteCount - relevantCountMiss - relevantCountMeh);
+                double relevantCountGreat = Math.Min(timing.Great,
+                    Math.Max(0, relevantNoteCount - relevantCountMiss - relevantCountMeh - relevantCountOk));
+
+                if (relevantCountGreat + relevantCountOk + relevantCountMeh <= 0)
+                    return null;
+
+                double n = Math.Max(1, relevantCountGreat + relevantCountOk);
+                double p = relevantCountGreat / n;
 
                 // osu!standard's 99% one-tailed confidence bound.
                 const double z = 2.32634787404;
@@ -333,9 +469,9 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
                 double mehVariance = (mehHitWindow * mehHitWindow
                                       + okHitWindow * mehHitWindow
                                       + okHitWindow * okHitWindow) / 3;
-                deviation = Math.Sqrt(((timing.Great + timing.Ok) * DiffUtils.Pow(deviation, 2)
-                                       + timing.Meh * mehVariance)
-                                      / (timing.Great + timing.Ok + timing.Meh));
+                deviation = Math.Sqrt(((relevantCountGreat + relevantCountOk) * DiffUtils.Pow(deviation, 2)
+                                       + relevantCountMeh * mehVariance)
+                                      / (relevantCountGreat + relevantCountOk + relevantCountMeh));
                 return deviation;
             }
 
@@ -395,7 +531,7 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
                 Miss = resultCount(score, HitResult.Miss),
             };
 
-            private static bool isTimingEvent(HitEvent hitEvent) => hitEvent.HitObject is SticksClick or ISticksAccuracyComponent
+            private static bool isTimingEvent(HitEvent hitEvent) => hitEvent.HitObject is SticksClick or SticksSlice or ISticksAccuracyComponent
             {
                 AccuracyComponent: SticksAccuracyComponent.Timing,
             };
@@ -412,6 +548,14 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
 
             private static int resultCount(ScoreInfo score, HitResult result) =>
                 score.Statistics.TryGetValue(result, out int count) ? count : 0;
+
+            private readonly record struct TimingDistribution(double Great, double Ok, double Meh, double Miss)
+            {
+                public double Total => Great + Ok + Meh + Miss;
+
+                public static TimingDistribution FromCounts(ResultCounts counts) =>
+                    new TimingDistribution(counts.Great, counts.Ok, counts.Meh, counts.Miss);
+            }
 
             private sealed class ResultCounts
             {

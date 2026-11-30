@@ -23,9 +23,15 @@
 		// Only listed rulesets can submit. Versions, score counts and leaderboards are independent.
 		"RULESETS": {
 			"sticks": {
+				"name": "Sticks",
 				"generation": 1,
-				"difficultyVersion": 202609163,
-				"judgementCount": 16
+				"ppVersion": 2,
+				"difficultyVersion": 202611291,
+				"previousVersions": [
+					{ "ppVersion": 1, "difficultyVersion": 202609163 }
+				],
+				"judgementCount": 16,
+				"replays": true
 			}
 		}
 	},

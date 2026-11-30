@@ -79,21 +79,27 @@ async function setup(policy = {}) {
 
 test("profile returns ordered paginated PBs, independent misses, titles and no upstream calls", async () => {
   const env = await setup();
-  await addScore(env, 2, 120);
-  await query(env, "INSERT INTO map_details VALUES(2,'Song','Artist','Difficulty')").run();
+  await addScore(env, 2, 120, { starRating: 6.25 });
+  await query(env, "INSERT INTO map_details(map_id,title,artist,difficulty,standard_stars) VALUES(2,'Song','Artist','Difficulty',5.92)").run();
   await query(env, updateTotalSql, 42, 1, "sticks").run();
   const page = await ok(await request(env, "/v1/rulesets/sticks/users/42/top?limit=1"));
   assert.equal(page.total, 2); assert.equal(page.nextOffset, 1);
   assert.equal(page.player.pp, 215);
+  assert.equal(page.player.difficultyVersion, 202609163);
+  assert.equal(page.player.isCurrentVersion, true);
   const play = page.entries[0];
   assert.equal(play.rank, 1); assert.equal(play.beatmapId, 2); assert.equal(play.title, "Song");
+  assert.equal(play.starRating, 6.25); assert.equal(play.standardStarRating, 5.92);
   assert.equal(play.missCount, 7, "4 head misses plus 3 click misses, not 11 with duplicate aim misses");
   assert.deepEqual(play.statistics.tracking, { hit: 20, miss: 6 });
   assert.deepEqual(play.statistics.tail, { hit: 10, miss: 2 });
+  assert.equal(play.displayStats.length, 5);
+  assert.equal(play.displayStats[3].value, 7);
   assert.equal(play.judgements.length, 16);
   assert.equal(play.replay.available, false); assert.equal(play.replay.eligible, true);
   const second = await ok(await request(env, "/v1/rulesets/sticks/users/42/top?offset=1&limit=1"));
   assert.equal(second.entries[0].rank, 2); assert.equal(second.entries[0].weightedPp, 95);
+  assert.equal(second.entries[0].starRating, null); assert.equal(second.entries[0].standardStarRating, null);
   assert.equal(second.entries[0].title, null); assert.equal(second.nextOffset, null);
   for (const suffix of ["?offset=100", "?offset=-1", "?limit=0", "?limit=101", "?limit=2&limit=3", "?foo=x"])
     assert.equal((await request(env, "/v1/rulesets/sticks/users/42/top" + suffix)).status, 400);
@@ -416,4 +422,51 @@ test("maintenance stays inside the Free plan D1 query allowance with a full owne
   env.DB.prepare = sql => { queries++; return prepare(sql); };
   await worker.scheduled({}, env);
   assert.ok(queries <= 50, `maintenance used ${queries} queries`);
+});
+
+test("in-place PP recalculation preserves R2 replays across difficultyVersion upgrade and mid-sync", async () => {
+  const env = await setup();
+  for (let i = 2; i <= 102; i++) await addScore(env, i, 200 - i);
+  await addScore(env, 1, 200);
+  await query(env, updateTotalSql, 42, 1, "sticks").run();
+  await ok(await upload(env, 1), 201);
+  await ok(await upload(env, 2), 201);
+
+  // Bump difficultyVersion; recalculate play 1 to a much lower PP (50 < 100) while plays 2..102 remain on old version.
+  env.RULESETS.sticks.difficultyVersion = 202611290;
+  const recalc1 = {
+    scoreId: scoreId(1), userId: 42, beatmapId: 1, beatmapSetId: 10, sourceMd5: md5,
+    playedAt: 100001, generation: 1, difficultyVersion: 202611290, mods: 0, rate: 1,
+    pp: 50, starRating: 4.79, accuracy: 0.97, maxCombo: 100, totalScore: 970000, activationThreshold: 0.97,
+    judgements: [100, 3, 2, 4, 100, 5, 0, 4, 10, 2, 1, 3, 20, 6, 10, 2],
+  };
+  const submitted = await ok(await request(env, "/v1/rulesets/sticks/scores", "POST", JSON.stringify(recalc1), {
+    "Content-Type": "application/json",
+  }));
+  assert.equal(submitted.accepted, true);
+
+  // Totals and profile now reflect only the upgraded difficultyVersion (50 pp), not mixed with un-upgraded old scores.
+  const top = await ok(await request(env, "/v1/rulesets/sticks/users/42/top"));
+  assert.equal(top.player.difficultyVersion, 202611290);
+  assert.equal(top.player.isCurrentVersion, true);
+  assert.equal(top.player.pp, 50);
+  assert.equal(top.total, 1);
+  assert.equal(top.entries[0].starRating, 4.79);
+  assert.equal(top.entries[0].replay.available, true, "recalculated play keeps its existing R2 replay");
+
+  // Both play 1 (upgraded) and play 2 (still waiting to upgrade) keep their R2 replays through maintenance.
+  await worker.scheduled({}, env);
+  assert.equal(env.REPLAYS.objects.size, 2);
+  assert.equal((await request(env, path(1))).status, 200);
+  assert.equal((await request(env, path(2))).status, 200);
+
+  // Changing gameplay fields (e.g. accuracy) even across a version bump still invalidates the replay.
+  env.RULESETS.sticks.difficultyVersion = 202611291;
+  const tampered = { ...recalc1, difficultyVersion: 202611291, accuracy: 0.98 };
+  await ok(await request(env, "/v1/rulesets/sticks/scores", "POST", JSON.stringify(tampered), {
+    "Content-Type": "application/json",
+  }));
+  assert.equal((await request(env, path(1))).status, 404);
+  await worker.scheduled({}, env);
+  assert.equal(env.REPLAYS.objects.size, 1);
 });

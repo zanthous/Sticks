@@ -29,6 +29,7 @@ using osu.Game.Overlays;
 using osu.Game.Overlays.Notifications;
 using osu.Game.Overlays.Profile.Sections;
 using osu.Game.Resources.Localisation.Web;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Sticks.Profiles;
 using osu.Game.Rulesets.Sticks.Replays;
@@ -45,7 +46,7 @@ namespace osu.Game.Rulesets.Sticks.UI
         private const int page_size = 50;
         private static readonly IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> no_shared_plays = new Dictionary<Guid, SticksLeaderboardClient.RemotePlay>();
 
-        public override string Title => "Sticks profile";
+        // Title is not overridden: osu! changed its type after 2026.1117.0, and one source has to build against both.
         public override bool HideOverlaysOnEnter => true;
         public override float BackgroundParallaxAmount => 0;
 
@@ -70,12 +71,17 @@ namespace osu.Game.Rulesets.Sticks.UI
         private readonly SticksProfileStatistics statistics;
         private readonly SticksProfileSection topPlaysSection;
         private readonly SticksProfileSection leaderboardSection;
+        private readonly SticksRulesetSelector leaderboardRulesetSelector;
+        private readonly SticksPPVersionStepper leaderboardVersionStepper;
         private readonly SticksSharedReplayPlayer sharedReplays;
         private SticksScoreSharingPanel sharing = null!;
 
         private SticksProfileScore[] topPlays = Array.Empty<SticksProfileScore>();
         // Your plays as the leaderboard has them, including ones set on your other computers.
         private IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> sharedPlays = no_shared_plays;
+        private SticksLeaderboardClient.RulesetSummary[]? availableRulesets;
+        private string selectedLeaderboardRuleset = "sticks";
+        private int? selectedLeaderboardDifficultyVersion;
         private int? shownUserId;
         private int profileVersion;
         private int leaderboardVersion;
@@ -126,6 +132,26 @@ namespace osu.Game.Rulesets.Sticks.UI
                                     leaderboardSection = new SticksProfileSection("Community Leaderboard", CounterVisibilityState.AlwaysHidden,
                                         "Opt-in · select a player to see their top plays")
                                     {
+                                        HeaderExtra = new Container
+                                        {
+                                            RelativeSizeAxes = Axes.X,
+                                            AutoSizeAxes = Axes.Y,
+                                            Children = new Drawable[]
+                                            {
+                                                leaderboardRulesetSelector = new SticksRulesetSelector
+                                                {
+                                                    Anchor = Anchor.CentreLeft,
+                                                    Origin = Anchor.CentreLeft,
+                                                    SelectionChanged = selectLeaderboardRuleset,
+                                                },
+                                                leaderboardVersionStepper = new SticksPPVersionStepper
+                                                {
+                                                    Anchor = Anchor.CentreRight,
+                                                    Origin = Anchor.CentreRight,
+                                                    SelectionChanged = selectLeaderboardVersion,
+                                                },
+                                            },
+                                        },
                                         MoreAction = () => loadLeaderboard(),
                                     },
                                 },
@@ -193,15 +219,25 @@ namespace osu.Game.Rulesets.Sticks.UI
             if (topPlays.Length == 0) topPlaysSection.ShowLoading();
 
             SticksProfileScore[] local;
+            SticksProfileRecalculator.Result recalc;
             try
             {
-                local = await Task.Run(async () =>
+                (local, recalc) = await Task.Run(async () =>
                 {
                     await SticksProfileTracker.WaitForPending().ConfigureAwait(false);
+                    var whitelist = createClient(storage).WhitelistedSets;
+                    var result = SticksProfileRecalculator.RecalculateMissing(storage, beatmaps, user, whitelist, lifetime.Token);
                     var all = new SticksProfileStore(storage).Read();
-                    return SticksProfilePolicy.TopPlays(all, user, createClient(storage).WhitelistedSets);
+                    return (SticksProfilePolicy.TopPlays(all, user, whitelist), result);
                 }).ConfigureAwait(false);
                 await show(version, local, no_shared_plays, includeShared).ConfigureAwait(false);
+                if (recalc.RecalculatedScores > 0 && includeShared)
+                {
+                    Schedule(() =>
+                    {
+                        if (!disposed && sharing.State == SticksSharingState.On) sync();
+                    });
+                }
             }
             catch (Exception e)
             {
@@ -232,7 +268,9 @@ namespace osu.Game.Rulesets.Sticks.UI
 
             try
             {
-                if (local.Length > 0 && merged.Select(s => s.ScoreId).SequenceEqual(local.Select(s => s.ScoreId)))
+                bool samePlays = local.Length > 0 && merged.Select(s => s.ScoreId).SequenceEqual(local.Select(s => s.ScoreId));
+                bool sharedAddsStars = shared.Values.Any(r => r.StarRating > 0 || r.StandardStarRating > 0);
+                if (samePlays && !sharedAddsStars)
                 {
                     Schedule(() =>
                     {
@@ -314,7 +352,12 @@ namespace osu.Game.Rulesets.Sticks.UI
         private SticksProfilePlay[] describe(IReadOnlyList<SticksProfileScore> top, IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> shared, int start)
         {
             var downloads = SticksReplayStore.Downloads(storage);
-            return top.Skip(start).Take(page_size).Select((entry, i) =>
+            var starCache = new SticksStarCache(storage);
+            var cachedStars = starCache.ReadAll();
+            var computedStars = new List<(int DifficultyVersion, int BeatmapId, string SourceMd5, double StarRating)>();
+            var rulesetInfo = new SticksRuleset().RulesetInfo;
+
+            var described = top.Skip(start).Take(page_size).Select((entry, i) =>
             {
                 Guid scoreId = entry.ScoreId;
                 int beatmapId = entry.BeatmapId;
@@ -331,8 +374,68 @@ namespace osu.Game.Rulesets.Sticks.UI
                     : remote?.Artist != null ? new RomanisableString(remote.Artist, remote.Artist) : null;
                 bool hasReplay = (info?.BeatmapInfo != null && storage.Exists($"ruleset-data/sticks/replays/{scoreId:N}.stkr"))
                                  || (remote != null && (remote.Replay?.Available == true || downloads.Contains(scoreId)));
-                return new SticksProfilePlay(entry, start + i, title, artist, map?.DifficultyName ?? remote?.Difficulty, rankFor(entry.Accuracy), hasReplay);
+                var (starRating, isStandardFallback) = resolveStarRating(entry, remote, map, cachedStars, computedStars, rulesetInfo);
+                return new SticksProfilePlay(entry, start + i, title, artist, map?.DifficultyName ?? remote?.Difficulty,
+                    rankFor(entry.Accuracy), hasReplay, starRating, isStandardFallback);
             }).ToArray();
+
+            if (computedStars.Count > 0)
+                starCache.SetRange(computedStars);
+
+            return described;
+        }
+
+        private (double? StarRating, bool IsStandardFallback) resolveStarRating(
+            SticksProfileScore entry,
+            SticksLeaderboardClient.RemotePlay? remote,
+            BeatmapInfo? map,
+            Dictionary<string, double> cachedStars,
+            List<(int DifficultyVersion, int BeatmapId, string SourceMd5, double StarRating)> computedStars,
+            RulesetInfo rulesetInfo)
+        {
+            string key = SticksStarCache.MakeKey(entry.DifficultyVersion, entry.BeatmapId, entry.SourceMd5);
+            if (entry.DifficultyVersion > 0 && cachedStars.TryGetValue(key, out double cached) && cached > 0)
+                return (cached, false);
+
+            if (remote?.StarRating is double remoteStars && double.IsFinite(remoteStars) && remoteStars > 0)
+            {
+                if (entry.DifficultyVersion > 0)
+                {
+                    cachedStars[key] = remoteStars;
+                    computedStars.Add((entry.DifficultyVersion, entry.BeatmapId, entry.SourceMd5, remoteStars));
+                }
+                return (remoteStars, false);
+            }
+
+            if (map != null && map.Ruleset.OnlineID == 0
+                && entry.DifficultyVersion == SticksDifficultyCalculator.CurrentVersion
+                && string.Equals(map.MD5Hash, entry.SourceMd5, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    WorkingBeatmap working = beatmaps.GetWorkingBeatmap(map);
+                    var calculator = new SticksDifficultyCalculator(rulesetInfo, working);
+                    if (calculator.Calculate(Array.Empty<Mod>(), lifetime.Token) is SticksDifficultyAttributes sticks
+                        && sticks.AccuracyObjectCount > 0 && double.IsFinite(sticks.StarRating) && sticks.StarRating > 0)
+                    {
+                        cachedStars[key] = sticks.StarRating;
+                        computedStars.Add((entry.DifficultyVersion, entry.BeatmapId, entry.SourceMd5, sticks.StarRating));
+                        return (sticks.StarRating, false);
+                    }
+                }
+                catch
+                {
+                    // Fall back to osu!standard rating if the local beatmap file is missing or unreadable.
+                }
+            }
+
+            if (remote?.StandardStarRating is double stdRemote && double.IsFinite(stdRemote) && stdRemote > 0)
+                return (stdRemote, true);
+
+            if (map != null && double.IsFinite(map.StarRating) && map.StarRating > 0)
+                return (map.StarRating, true);
+
+            return (null, false);
         }
 
         private void addPlays(IEnumerable<SticksProfilePlay> plays)
@@ -384,6 +487,11 @@ namespace osu.Game.Rulesets.Sticks.UI
             leaderboardVersion++;
             leaderboardOffset = 0;
             leaderboardRequested = false;
+            selectedLeaderboardRuleset = "sticks";
+            selectedLeaderboardDifficultyVersion = null;
+            availableRulesets = null;
+            leaderboardRulesetSelector.SetRulesets(Array.Empty<SticksLeaderboardClient.RulesetSummary>(), selectedLeaderboardRuleset);
+            leaderboardVersionStepper.SetVersions(Array.Empty<SticksLeaderboardClient.PPVersionOption>(), null);
             leaderboardSection.ClearItems();
             leaderboardSection.ClearNotice();
             leaderboardSection.SetMoreAvailable(false);
@@ -393,6 +501,34 @@ namespace osu.Game.Rulesets.Sticks.UI
             // A sync in progress resets the leaderboard again when it finishes, picking up any newly uploaded plays.
             if (tab.Value == SticksProfileTab.Leaderboard || sharingEnabled)
                 loadLeaderboard();
+        }
+
+        private void selectLeaderboardRuleset(string rulesetId)
+        {
+            if (string.Equals(selectedLeaderboardRuleset, rulesetId, StringComparison.Ordinal)) return;
+            selectedLeaderboardRuleset = rulesetId;
+            selectedLeaderboardDifficultyVersion = null;
+            var rulesetSummary = availableRulesets?.FirstOrDefault(r => string.Equals(r.Id, rulesetId, StringComparison.Ordinal));
+            leaderboardVersionStepper.SetVersions(rulesetSummary?.PPVersions ?? Array.Empty<SticksLeaderboardClient.PPVersionOption>(), null);
+            leaderboardVersion++;
+            leaderboardOffset = 0;
+            leaderboardSection.ClearItems();
+            leaderboardSection.ClearNotice();
+            leaderboardSection.SetMoreAvailable(false);
+            loadLeaderboard();
+        }
+
+        private void selectLeaderboardVersion(SticksLeaderboardClient.PPVersionOption option)
+        {
+            int? target = option.Current ? null : option.DifficultyVersion;
+            if (selectedLeaderboardDifficultyVersion == target) return;
+            selectedLeaderboardDifficultyVersion = target;
+            leaderboardVersion++;
+            leaderboardOffset = 0;
+            leaderboardSection.ClearItems();
+            leaderboardSection.ClearNotice();
+            leaderboardSection.SetMoreAvailable(false);
+            loadLeaderboard();
         }
 
         private async void loadLeaderboard()
@@ -409,39 +545,77 @@ namespace osu.Game.Rulesets.Sticks.UI
             int version = leaderboardVersion;
             int offset = leaderboardOffset;
             int user = userId;
+            string ruleset = selectedLeaderboardRuleset;
+            int? requestedDifficultyVersion = selectedLeaderboardDifficultyVersion;
             if (offset == 0) leaderboardSection.ShowLoading();
 
             try
             {
-                var players = await client.GetPlayers(offset).ConfigureAwait(false);
+                if (availableRulesets == null)
+                {
+                    try
+                    {
+                        var discovered = await client.GetRulesets().ConfigureAwait(false);
+                        Schedule(() =>
+                        {
+                            if (disposed) return;
+                            availableRulesets = discovered;
+                            leaderboardRulesetSelector.SetRulesets(discovered, selectedLeaderboardRuleset);
+                            var activeSummary = discovered.FirstOrDefault(r => string.Equals(r.Id, selectedLeaderboardRuleset, StringComparison.Ordinal));
+                            if (activeSummary?.PPVersions is { Length: > 0 } versions)
+                                leaderboardVersionStepper.SetVersions(versions, selectedLeaderboardDifficultyVersion);
+                        });
+                    }
+                    catch
+                    {
+                        // Ruleset discovery is best-effort; single-mode Sticks browsing still works.
+                    }
+                }
+
+                var page = await client.GetLeaderboard(ruleset, offset, requestedDifficultyVersion).ConfigureAwait(false);
+                var players = page.Entries;
                 Schedule(() =>
                 {
                     if (disposed || version != leaderboardVersion) return;
+                    if (page.PPVersions is { Length: > 0 } pageVersions)
+                        leaderboardVersionStepper.SetVersions(pageVersions, page.DifficultyVersion);
                     leaderboardOffset = offset + players.Length;
                     foreach (var player in players)
                         leaderboardSection.AddItem(new SticksLeaderboardRow(player, user > 0 && player.UserId == user, () => openPlayer(player)));
                     leaderboardSection.SetMoreAvailable(players.Length == page_size);
+                    leaderboardSection.Note = page.PPVersion > 0
+                        ? page.IsCurrentVersion
+                            ? $"{page.Name} · PP v{page.PPVersion} · select a player to see their top plays"
+                            : $"{page.Name} · PP v{page.PPVersion} (unconverted) · select a player to see their top plays"
+                        : "Opt-in · select a player to see their top plays";
 
                     if (offset > 0) return;
-                    updateGlobalRank(players, user);
+                    if (string.Equals(ruleset, "sticks", StringComparison.Ordinal) && page.IsCurrentVersion)
+                        updateGlobalRank(players, user);
                     if (players.Length > 0)
                         leaderboardSection.ClearNotice();
+                    else if (!page.IsCurrentVersion)
+                    {
+                        leaderboardSection.ShowNotice(new SticksProfileNotice(FontAwesome.Solid.Users, "No players remaining",
+                            $"No unconverted {page.Name} players remain on PP v{page.PPVersion}."));
+                    }
                     else
                     {
                         leaderboardSection.ShowNotice(new SticksProfileNotice(FontAwesome.Solid.Users, "No players yet",
-                            "Nobody has shared a Sticks score yet. Share yours to claim the top spot."));
+                            $"Nobody has shared a {page.Name} score yet. Share yours to claim the top spot."));
                     }
                 });
             }
             catch (Exception e)
             {
-                Logger.Log($"Could not load the Sticks leaderboard: {e}");
+                Logger.Log($"Could not load the {ruleset} leaderboard: {e}");
                 Schedule(() =>
                 {
                     if (disposed || version != leaderboardVersion) return;
                     if (offset == 0)
                     {
-                        statistics.SetGlobalRank(null, "The leaderboard couldn't be reached");
+                        if (string.Equals(ruleset, "sticks", StringComparison.Ordinal) && requestedDifficultyVersion == null)
+                            statistics.SetGlobalRank(null, "The leaderboard couldn't be reached");
                         leaderboardSection.ShowNotice(new SticksProfileNotice(FontAwesome.Solid.ExclamationTriangle, "Couldn't load the leaderboard",
                             e is InvalidOperationException ? e.Message : "Check your connection and try again.", "Retry", () => loadLeaderboard()));
                     }
@@ -451,7 +625,8 @@ namespace osu.Game.Rulesets.Sticks.UI
             }
         }
 
-        private void openPlayer(SticksLeaderboardClient.Player player) => this.Push(new SticksPlayerScreen(player, createClient));
+        private void openPlayer(SticksLeaderboardClient.Player player) =>
+            this.Push(new SticksPlayerScreen(player, createClient, selectedLeaderboardRuleset, availableRulesets));
 
         private void updateGlobalRank(IReadOnlyCollection<SticksLeaderboardClient.Player> firstPage, int user)
         {
@@ -509,7 +684,7 @@ namespace osu.Game.Rulesets.Sticks.UI
                 {
                     if (operation == accountOperation) sharing.SetState(SticksSharingState.Syncing);
                 });
-                await client.Sync(user).ConfigureAwait(false);
+                await client.Sync(user, beatmaps).ConfigureAwait(false);
                 finishAccountOperation(operation, "Connected · your top plays are shared");
             }
             catch (OperationCanceledException) when (operation.IsCancellationRequested)
@@ -534,7 +709,7 @@ namespace osu.Game.Rulesets.Sticks.UI
             {
                 // Includes a play that is still being recorded.
                 await SticksProfileTracker.WaitForPending().ConfigureAwait(false);
-                await createClient(storage).Sync(user).ConfigureAwait(false);
+                await createClient(storage).Sync(user, beatmaps).ConfigureAwait(false);
                 finishAccountOperation(operation, default);
             }
             catch (Exception e)
@@ -617,8 +792,9 @@ namespace osu.Game.Rulesets.Sticks.UI
                             new TooltipSpriteText
                             {
                                 Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight,
-                                Text = "No Mod · ranked & approved maps", Font = OsuFont.GetFont(size: 12), Colour = colourProvider.Foreground1,
-                                TooltipText = "Only No Mod passes on ranked osu! beatmaps and approved sets count toward Sticks pp",
+                                Text = $"No Mod · ranked & approved · PP v{SticksDifficultyCalculator.DisplayVersion}",
+                                Font = OsuFont.GetFont(size: 12), Colour = colourProvider.Foreground1,
+                                TooltipText = $"Only No Mod passes on ranked osu! beatmaps and approved sets count toward Sticks pp (PP v{SticksDifficultyCalculator.DisplayVersion})",
                             },
                         },
                     },

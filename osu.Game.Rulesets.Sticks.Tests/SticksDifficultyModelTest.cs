@@ -335,6 +335,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
                     "Shared work must reflect the angular precision required of each hand.");
                 Assert.That(adjusted.TimingPrecision, Is.EqualTo(reference.TimingPrecision).Within(0.0000001));
                 Assert.That(adjusted.MechanicalDifficultStrainCount, Is.EqualTo(reference.MechanicalDifficultStrainCount).Within(0.0000001));
+                Assert.That(adjusted.MechanicalNoteCount, Is.EqualTo(reference.MechanicalNoteCount).Within(0.0000001));
                 Assert.That(adjusted.ReadingDifficultStrainCount, Is.EqualTo(reference.ReadingDifficultStrainCount).Within(0.0000001));
                 Assert.That(adjusted.ControlDifficultStrainCount, Is.EqualTo(reference.ControlDifficultStrainCount).Within(0.0000001));
                 Assert.That(adjusted.CoordinationDifficultStrainCount, Is.EqualTo(reference.CoordinationDifficultStrainCount).Within(0.0000001));
@@ -568,6 +569,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
                     Assert.That(actual.CoordinationDifficulty, Is.EqualTo(expected.Coordination).Within(0.0000001), $"Coordination prefix {i + 1}");
                     Assert.That(actual.AngularPrecision, Is.EqualTo(expected.AngularPrecision).Within(0.0000001), $"Angular prefix {i + 1}");
                     Assert.That(actual.TimingPrecision, Is.EqualTo(expected.TimingPrecision).Within(0.0000001), $"Timing prefix {i + 1}");
+                    Assert.That(actual.MechanicalNoteCount, Is.EqualTo(expected.MechanicalNoteCount).Within(0.0000001), $"MechNotes prefix {i + 1}");
                 });
             }
 
@@ -964,6 +966,322 @@ namespace osu.Game.Rulesets.Sticks.Tests
         }
 
         [Test]
+        public void TestHarmonicNormalizationAndRelevantObjectCountMatchStandardFormulas()
+        {
+            var uniform = SticksDifficultyModel.RollbackableRankedValues.CreateStrains();
+            const int uniformCount = 200;
+            for (int i = 0; i < uniformCount; i++)
+                uniform.Add(3.5);
+
+            double mechDiff = uniform.HarmonicDifficulty(20, out double mechWeightSum);
+            double readDiff = uniform.HarmonicDifficulty(1, out double readWeightSum);
+
+            // Identical strains must have consistentTopStrain == 3.5 regardless of harmonic scale or note count.
+            double expectedDefaultCount = uniformCount * (1.1 / (1 + Math.Exp(10 * (0.88 - 1.0))));
+            double expectedReadingCount = uniformCount * (1.1 / (1 + Math.Exp(5 * (1.15 - 1.0))));
+
+            var peaked = SticksDifficultyModel.RollbackableRankedValues.CreateStrains();
+            double[] samples = { 10.0, 9.0, 6.0, 5.0, 2.0, 1.0 };
+            foreach (double sample in samples)
+                peaked.Add(sample);
+
+            double expectedRelevant = samples.Sum(s => 1.0 / (1 + Math.Exp(12.0 * (0.5 - s / 10.0))));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(mechWeightSum, Is.GreaterThan(10));
+                Assert.That(readWeightSum, Is.LessThan(10));
+                Assert.That(uniform.CountTopWeightedStrains(mechDiff, mechWeightSum),
+                    Is.EqualTo(expectedDefaultCount).Within(0.0000001));
+                Assert.That(uniform.CountTopWeightedStrains(readDiff, readWeightSum, 1.15, 5),
+                    Is.EqualTo(expectedReadingCount).Within(0.0000001));
+                Assert.That(peaked.RelevantObjectCount(), Is.EqualTo(expectedRelevant).Within(0.0000001));
+            });
+        }
+
+        [Test]
+        public void TestStationaryEquivalentSlidersAndBuzzReversalsCollapseToStationaryFloor()
+        {
+            SticksSlider stationary = slider(1000, 1000, StickSide.Left, 0, 0);
+            SticksSlider kick15 = slider(1000, 86, StickSide.Left, 0, 15);
+            SticksSlider holdable34 = slider(1000, 120, StickSide.Left, 0, 34);
+
+            // Oscillating between -13.75 and +13.75 with 12 reversals stays inside the CS 4
+            // tracking band when held stationary at 0 degrees.
+            SticksSlider buzz = slider(1000, 1000, StickSide.Left, 0, 13.75f);
+            var buzzSegments = new List<float> { 13.75f };
+            for (int i = 0; i < 12; i++)
+                buzzSegments.Add(i % 2 == 0 ? -27.5f : 27.5f);
+            buzz.SetCustomSegments(buzzSegments);
+
+            // Micro-wiggles attached after a real move must not inflate velocity or add fake reversals.
+            SticksSlider cleanMove = slider(1000, 1000, StickSide.Left, 0, 90);
+            SticksSlider wiggledMove = slider(1000, 1000, StickSide.Left, 0, 90);
+            wiggledMove.SetCustomSegments(new[] { 90f, -10f, 10f, -10f, 10f });
+
+            // Subdividing a smooth unidirectional arc must preserve its Control rating.
+            SticksSlider singleArc = slider(1000, 1000, StickSide.Left, 0, 100);
+            SticksSlider subdividedArc = slider(1000, 1000, StickSide.Left, 0, 20);
+            subdividedArc.SetCustomSegments(new[] { 20f, 20f, 20f, 20f, 20f });
+
+            double stationaryControl = difficultyFor(new SticksHitObject[] { stationary }).Control;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(difficultyFor(new SticksHitObject[] { kick15 }).Control, Is.EqualTo(stationaryControl).Within(1e-7));
+                Assert.That(difficultyFor(new SticksHitObject[] { holdable34 }).Control, Is.EqualTo(stationaryControl).Within(1e-7));
+                Assert.That(difficultyFor(new SticksHitObject[] { buzz }).Control, Is.EqualTo(stationaryControl).Within(1e-7),
+                    "A buzz slider that can be held stationary at a Great head angle must collapse to the stationary sustain floor.");
+                Assert.That(difficultyFor(new SticksHitObject[] { wiggledMove }).Control,
+                    Is.EqualTo(difficultyFor(new SticksHitObject[] { cleanMove }).Control).Within(1e-7),
+                    "Zero-movement wiggles inside the tracking band must not add angular velocity or reversal credit.");
+                Assert.That(difficultyFor(new SticksHitObject[] { subdividedArc }).Control,
+                    Is.EqualTo(difficultyFor(new SticksHitObject[] { singleArc }).Control).Within(1e-7),
+                    "Subdividing a unidirectional arc into equal segments must preserve Control.");
+            });
+        }
+
+        [Test]
+        public void TestSliderReversalContinuityAndSubdivisionInvariance()
+        {
+            SticksSlider makeTimed(double duration, float[] arcs, double[] weights = null)
+            {
+                SticksSlider s = slider(1000, duration, StickSide.Left, 0, arcs[0]);
+                if (weights != null)
+                    s.SetTimedSegments(arcs, weights);
+                else
+                    s.SetCustomSegments(arcs);
+                return s;
+            }
+
+            // 1. Reversal threshold continuity: +90 then -41.250 vs -41.251 must not jump.
+            double revAtFloor = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -41.250f }) }).Control;
+            double revJustPast = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -41.251f }) }).Control;
+            double revMidRamp = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -44.6875f }) }).Control;
+            double revFullRamp = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -48.125f }) }).Control;
+            double revFull90 = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -90f }) }).Control;
+
+            // 2. Leading-leg threshold continuity: +34.375 vs +34.376 before a -90 return.
+            double leadAtFloor = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 34.375f, -90f }) }).Control;
+            double leadJustPast = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 34.376f, -90f }) }).Control;
+
+            // 3. Middle micro-reversal continuity: +90 / -41.250 / +90 vs +90 / -41.251 / +90.
+            double midAtFloor = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -41.250f, 90f }) }).Control;
+            double midJustPast = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -41.251f, 90f }) }).Control;
+
+            // 4. Short third leg crossing reversal threshold must not jump existing reversal pace.
+            double short3AtFloor = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -90f, 41.250f }, new[] { 0.45, 0.45, 0.10 }) }).Control;
+            double short3JustPast = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 90f, -90f, 41.251f }, new[] { 0.45, 0.45, 0.10 }) }).Control;
+
+            // 5. Middle reversal crossing threshold before a larger return must preserve surrounding turn credit and timing
+            // (both equal-duration segments and proportional-duration custom segments).
+            double[] equalFourWeights = { 1.0, 1.0, 1.0, 1.0 };
+            SticksDifficultyBreakdown middleReturnEqualAtFloor = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.250f, 42f, -90f }, equalFourWeights)
+            });
+            SticksDifficultyBreakdown middleReturnEqualJustPast = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.251f, 42f, -90f }, equalFourWeights)
+            });
+            SticksDifficultyBreakdown middleReturnAtFloor = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.250f, 42f, -90f })
+            });
+            SticksDifficultyBreakdown middleReturnJustPast = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.251f, 42f, -90f })
+            });
+            double middleFastLegAtFloor = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.250f, 50f, -90f }, new[] { 0.25, 0.25, 0.05, 0.45 })
+            }).Control;
+            double middleFastLegJustPast = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.251f, 50f, -90f }, new[] { 0.25, 0.25, 0.05, 0.45 })
+            }).Control;
+
+            // 6. Flat plateau and held-band transitions must not jump reversal pace when forced motion crosses 0 deg.
+            double plateauAtZero = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, 0f, -90f }, new[] { 0.50, 0.40, 0.10 })
+            }).Control;
+            double plateauJustPast = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, 0.001f, -90f }, new[] { 0.50, 0.40, 0.10 })
+            }).Control;
+            double heldFastAtFloor = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.250f, 41.250f, -90f }, new[] { 0.40, 0.20, 0.05, 0.35 })
+            }).Control;
+            double heldFastJustPast = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.250f, 41.251f, -90f }, new[] { 0.40, 0.20, 0.05, 0.35 })
+            }).Control;
+
+            // 7. A slider at the supported segment limit must stay continuous across the reversal threshold.
+            SticksSlider repeatAtFloor = slider(1000, 2500, StickSide.Left, 0, 41.250f);
+            repeatAtFloor.RepeatCount = SticksSlider.MAX_SEGMENT_COUNT - 1;
+            SticksSlider repeatJustPast = slider(1000, 2500, StickSide.Left, 0, 41.251f);
+            repeatJustPast.RepeatCount = SticksSlider.MAX_SEGMENT_COUNT - 1;
+            double repeatControlAtFloor = difficultyFor(new SticksHitObject[] { repeatAtFloor }).Control;
+            double repeatControlJustPast = difficultyFor(new SticksHitObject[] { repeatJustPast }).Control;
+
+            // 8. Subdivision invariance on +90/-90 (equal 4-way, uneven leading, and split at reversal boundary).
+            double splitFourEqual = difficultyFor(new SticksHitObject[] { makeTimed(1000, new[] { 45f, 45f, -45f, -45f }) }).Control;
+            double splitUneven = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 20f, 70f, -20f, -70f }, new[] { 20.0, 70.0, 20.0, 70.0 })
+            }).Control;
+            double splitAtThreshold = difficultyFor(new SticksHitObject[]
+            {
+                makeTimed(1000, new[] { 90f, -41.251f, -48.749f }, new[] { 90.0, 41.251, 48.749 })
+            }).Control;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Math.Abs(revJustPast - revAtFloor), Is.LessThan(0.001),
+                    $"Control jumped across reversal threshold: {revAtFloor:F6} -> {revJustPast:F6}");
+                Assert.That(revMidRamp, Is.GreaterThan(revAtFloor));
+                Assert.That(revFullRamp, Is.GreaterThan(revMidRamp));
+                Assert.That(revFull90, Is.GreaterThan(revFullRamp));
+
+                Assert.That(Math.Abs(leadJustPast - leadAtFloor), Is.LessThan(0.001),
+                    $"Control jumped across leading-leg threshold: {leadAtFloor:F6} -> {leadJustPast:F6}");
+                Assert.That(Math.Abs(midJustPast - midAtFloor), Is.LessThan(0.001),
+                    $"Control jumped across middle micro-reversal threshold: {midAtFloor:F6} -> {midJustPast:F6}");
+                Assert.That(Math.Abs(short3JustPast - short3AtFloor), Is.LessThan(0.001),
+                    $"Control jumped when short 3rd leg crossed reversal threshold: {short3AtFloor:F6} -> {short3JustPast:F6}");
+
+                Assert.That(Math.Abs(middleReturnEqualJustPast.Control - middleReturnEqualAtFloor.Control), Is.LessThan(0.001),
+                    $"Equal-segment Control jumped across middle reversal before -90 return: {middleReturnEqualAtFloor.Control:F6} -> {middleReturnEqualJustPast.Control:F6}");
+                Assert.That(Math.Abs(middleReturnEqualJustPast.StarRating - middleReturnEqualAtFloor.StarRating), Is.LessThan(0.001),
+                    $"Equal-segment SR jumped across middle reversal before -90 return: {middleReturnEqualAtFloor.StarRating:F6} -> {middleReturnEqualJustPast.StarRating:F6}");
+                Assert.That(Math.Abs(middleReturnJustPast.Control - middleReturnAtFloor.Control), Is.LessThan(0.001),
+                    $"Control jumped across middle reversal before -90 return: {middleReturnAtFloor.Control:F6} -> {middleReturnJustPast.Control:F6}");
+                Assert.That(Math.Abs(middleReturnJustPast.StarRating - middleReturnAtFloor.StarRating), Is.LessThan(0.001),
+                    $"Single-slider SR jumped across middle reversal before -90 return: {middleReturnAtFloor.StarRating:F6} -> {middleReturnJustPast.StarRating:F6}");
+                Assert.That(Math.Abs(middleFastLegJustPast - middleFastLegAtFloor), Is.LessThan(0.001),
+                    $"Control jumped across middle reversal with fast 3rd leg: {middleFastLegAtFloor:F6} -> {middleFastLegJustPast:F6}");
+
+                Assert.That(Math.Abs(plateauJustPast - plateauAtZero), Is.LessThan(0.001),
+                    $"Control jumped across flat plateau boundary: {plateauAtZero:F6} -> {plateauJustPast:F6}");
+                Assert.That(Math.Abs(heldFastJustPast - heldFastAtFloor), Is.LessThan(0.001),
+                    $"Control jumped across fast held-band return boundary: {heldFastAtFloor:F6} -> {heldFastJustPast:F6}");
+                Assert.That(Math.Abs(repeatControlJustPast - repeatControlAtFloor), Is.LessThan(0.001),
+                    $"Control jumped on high-repeat slider across reversal threshold: {repeatControlAtFloor:F6} -> {repeatControlJustPast:F6}");
+
+                Assert.That(splitFourEqual, Is.EqualTo(revFull90).Within(1e-7),
+                    "Splitting +90/-90 into four equal segments must preserve Control.");
+                Assert.That(splitUneven, Is.EqualTo(revFull90).Within(1e-7),
+                    "Unevenly subdividing +90/-90 at constant speed must preserve Control.");
+                Assert.That(splitAtThreshold, Is.EqualTo(revFull90).Within(1e-7),
+                    "Splitting the return leg at the 41.25 deg boundary must preserve Control.");
+            });
+        }
+
+        [TestCase(1)]
+        [TestCase(36)]
+        public void TestVariableSpeedSliderControlIsContinuousAtEqualReturnSpeeds(int sliderCount)
+        {
+            SticksDifficultyBreakdown rating(double firstReturnDuration) => difficultyFor(Enumerable.Range(0, sliderCount).Select(i =>
+            {
+                SticksSlider s = slider(1000 + 1250 * i, 1000, i % 2 == 0 ? StickSide.Left : StickSide.Right, i % 2 == 0 ? 0 : 45, 40);
+                s.SetTimedSegments(new[] { 40f, 2f, -44f, -44f }, new[] { 30, 490, firstReturnDuration, 480 - firstReturnDuration });
+                return s;
+            }));
+
+            SticksDifficultyBreakdown equal = rating(240);
+            foreach (double duration in new[] { 239.999, 240.001 })
+            {
+                SticksDifficultyBreakdown shifted = rating(duration);
+                Assert.That(shifted.Control, Is.EqualTo(equal.Control).Within(1e-6));
+                Assert.That(shifted.StarRating, Is.EqualTo(equal.StarRating).Within(1e-6));
+            }
+        }
+
+        [Test]
+        public void TestSubdividingReturnPreservesControlAfterSpeedChange()
+        {
+            double control(float[] arcs, double[] durations)
+            {
+                SticksSlider s = slider(1000, 1000, StickSide.Left, 0, arcs[0]);
+                s.SetTimedSegments(arcs, durations);
+                return difficultyFor(new[] { s }).Control;
+            }
+
+            double whole = control(new[] { 40f, 2f, -88f }, new[] { 30d, 490, 480 });
+            double halves = control(new[] { 40f, 2f, -44f, -44f }, new[] { 30d, 490, 240, 240 });
+            double uneven = control(new[] { 40f, 2f, -11f, -33f, -44f }, new[] { 30d, 490, 60, 180, 240 });
+            Assert.That(halves, Is.EqualTo(whole).Within(1e-8));
+            Assert.That(uneven, Is.EqualTo(whole).Within(1e-8));
+        }
+
+        [Test]
+        public void TestOverallDifficultyScalesReadingUsingRateAdjustedWindowOnly()
+        {
+            // Wide 350 ms intervals keep Mechanical outside the local high-speed Great-window cap.
+            SticksHitObject[] pattern() => flicks(40, 350,
+                i => i % 2 == 0 ? StickSide.Left : StickSide.Right,
+                i => i * 53 % 360).Concat(new SticksHitObject[]
+                {
+                    slider(16000, 1000, StickSide.Left, 0, 120),
+                }).ToArray();
+
+            SticksDifficultyBreakdown od3 = difficultyFor(pattern(), overallDifficulty: 3);
+            SticksDifficultyBreakdown od9 = difficultyFor(pattern(), overallDifficulty: 9);
+            SticksDifficultyBreakdown dt = SticksDifficultyCalculator.CalculateDifficulty(pattern(), clockRate: 1.5, overallDifficulty: 5);
+            double expectedDtOd = (79.5 - SticksDifficultyScaling.GreatWindowFor(5) / 1.5) / 6;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(od9.Reading, Is.GreaterThan(od3.Reading));
+                Assert.That(od9.StarRating, Is.GreaterThan(od3.StarRating));
+                Assert.That(od9.Mechanical, Is.EqualTo(od3.Mechanical).Within(1e-7));
+                Assert.That(od9.Control, Is.EqualTo(od3.Control).Within(1e-7));
+                Assert.That(od9.Coordination, Is.EqualTo(od3.Coordination).Within(1e-7));
+                Assert.That(dt.TimingPrecision, Is.EqualTo(SticksDifficultyScaling.OverallDifficultyMultiplier(expectedDtOd)).Within(1e-7));
+            });
+        }
+
+        [Test]
+        public void TestMechanicalNoteCountCountsChordHeads()
+        {
+            const int chordCount = 50;
+            var chords = Enumerable.Range(0, chordCount).SelectMany(i => new SticksHitObject[]
+            {
+                flick(1000 + i * 160, StickSide.Left, (i * 120) % 360),
+                flick(1000 + i * 160, StickSide.Right, (i * 120 + 180) % 360),
+            }).ToArray();
+
+            SticksDifficultyBreakdown breakdown = difficultyFor(chords);
+
+            Assert.That(breakdown.MechanicalNoteCount, Is.GreaterThan(90),
+                "Fifty uniform two-head chords have 100 mechanically relevant heads, not 50.");
+        }
+
+        [Test]
+        public void TestReorientationSpeedGateSmoothlySeparatesFastAndModerateAlternatingJumps()
+        {
+            double mechanicalAt(double interval) => difficultyFor(
+                flicks(80, interval,
+                    i => i % 2 == 0 ? StickSide.Left : StickSide.Right,
+                    i => (i / 2) % 2 == 0 ? 0f : 180f)).Mechanical;
+
+            double[] intervals = { 100, 125, 130, 150, 171, 200 };
+            double[] ratings = intervals.Select(mechanicalAt).ToArray();
+
+            Assert.Multiple(() =>
+            {
+                for (int i = 1; i < ratings.Length; i++)
+                    Assert.That(ratings[i], Is.LessThan(ratings[i - 1]), $"Mechanical must strictly decrease from {intervals[i - 1]} ms to {intervals[i]} ms.");
+
+                // Fast 230 BPM jumps (130 ms) must stay substantially harder than moderate 175 BPM seesaws (171 ms).
+                Assert.That(ratings[2], Is.GreaterThan(ratings[4] * 1.4));
+            });
+        }
+
+        [Test]
         [Explicit("Non-gating Release benchmark for lazer's live-PP timed difficulty path.")]
         public void BenchmarkDenseTimedDifficulty()
         {
@@ -1094,6 +1412,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 Assert.That(actual.AngularPrecision, Is.EqualTo(expected.AngularPrecision).Within(0.0000001));
                 Assert.That(actual.TimingPrecision, Is.EqualTo(expected.TimingPrecision).Within(0.0000001));
                 Assert.That(actual.MechanicalDifficultStrainCount, Is.EqualTo(expected.MechanicalDifficultStrainCount).Within(0.0000001));
+                Assert.That(actual.MechanicalNoteCount, Is.EqualTo(expected.MechanicalNoteCount).Within(0.0000001));
                 Assert.That(actual.ReadingDifficultStrainCount, Is.EqualTo(expected.ReadingDifficultStrainCount).Within(0.0000001));
                 Assert.That(actual.ControlDifficultStrainCount, Is.EqualTo(expected.ControlDifficultStrainCount).Within(0.0000001));
                 Assert.That(actual.CoordinationDifficultStrainCount, Is.EqualTo(expected.CoordinationDifficultStrainCount).Within(0.0000001));

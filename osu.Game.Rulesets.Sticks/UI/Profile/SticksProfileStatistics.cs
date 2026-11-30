@@ -81,16 +81,16 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
                             Direction = FillDirection.Horizontal, Spacing = new Vector2(20, 0),
                             Children = new Drawable[]
                             {
-                                globalRank = bottom(new ProfileValueDisplay(true, 110) { Title = UsersStrings.ShowRankGlobalSimple }),
-                                pp = bottom(new ProfileValueDisplay(true, 90) { Title = "pp" }),
+                                globalRank = bottom(SticksProfileValue.Create(big: true, minimumWidth: 110).With(d => d.Title = UsersStrings.ShowRankGlobalSimple)),
+                                pp = bottom(SticksProfileValue.Create(big: true, minimumWidth: 90).With(d => d.Title = "pp")),
                                 bottom(new Box
                                 {
                                     Width = 2, Height = 38, Colour = colourProvider.Background6,
                                     Margin = new MarginPadding { Bottom = 2, Horizontal = 5 },
                                 }),
-                                accuracy = bottom(new ProfileValueDisplay { Title = UsersStrings.ShowStatsHitAccuracy }),
-                                maxCombo = bottom(new ProfileValueDisplay { Title = UsersStrings.ShowStatsMaximumCombo }),
-                                topPlays = bottom(new ProfileValueDisplay { Title = "Top Plays" }),
+                                accuracy = bottom(SticksProfileValue.Create().With(d => d.Title = UsersStrings.ShowStatsHitAccuracy)),
+                                maxCombo = bottom(SticksProfileValue.Create().With(d => d.Title = UsersStrings.ShowStatsMaximumCombo)),
+                                topPlays = bottom(SticksProfileValue.Create().With(d => d.Title = "Top Plays")),
                             },
                         },
                         new FillFlowContainer

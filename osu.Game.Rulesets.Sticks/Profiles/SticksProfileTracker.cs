@@ -40,8 +40,12 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                         var attributes = calculator.Calculate(snapshot.Mods);
                         double pp = new SticksPerformanceCalculator().Calculate(snapshot, attributes).Total;
                         var record = SticksProfileScore.Capture(snapshot, pp, calculator.Version, activationThreshold);
-                        if (record != null && new SticksProfileStore(storage).Append(record))
-                            _ = SticksLeaderboardClient.TrySync(storage, record.UserId);
+                        if (record != null)
+                        {
+                            new SticksStarCache(storage).Set(calculator.Version, record.BeatmapId, record.SourceMd5, attributes.StarRating);
+                            if (new SticksProfileStore(storage).Append(record))
+                                _ = SticksLeaderboardClient.TrySync(storage, record.UserId, beatmaps);
+                        }
                     }
                     catch (Exception e) { Logger.Error(e, "Sticks profile calculation failed; gameplay and the saved score are unaffected."); }
                 }, TaskScheduler.Default);

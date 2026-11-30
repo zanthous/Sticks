@@ -79,16 +79,30 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
 
         public int ItemCount => items.Count;
 
+        public LocalisableString Note
+        {
+            set => note.Text = value;
+        }
+
+        /// <summary>
+        /// Optional controls displayed beneath the section heading (e.g. gamemode switcher).
+        /// </summary>
+        public Drawable? HeaderExtra
+        {
+            set => headerExtra.Child = value ?? Empty();
+        }
+
         /// <summary>
         /// Labels for the rows' columns, shown above the list while it has rows.
         /// </summary>
         public Drawable? ColumnHeader
         {
-            init => columnHeader.Child = value;
+            set => columnHeader.Child = value ?? Empty();
         }
 
         private readonly ProfileSubsectionHeader header;
         private readonly OsuSpriteText note;
+        private readonly Container headerExtra;
         private readonly FillFlowContainer items;
         private readonly Container columnHeader;
         private readonly Container notice;
@@ -116,6 +130,7 @@ namespace osu.Game.Rulesets.Sticks.UI.Profile
                             },
                         },
                     },
+                    headerExtra = new Container { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y, Padding = new MarginPadding { Left = 13 } },
                     columnHeader = new Container { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y, Margin = new MarginPadding { Bottom = 2 } },
                     notice = new Container { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y },
                     items = new FillFlowContainer { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y, Spacing = new Vector2(0, 2) },

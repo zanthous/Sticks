@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using osu.Game.Beatmaps.Timing;
+using osu.Game.Rulesets.Difficulty.Utils;
 using osu.Game.Rulesets.Sticks.Difficulty;
 using osu.Game.Rulesets.Sticks.Objects;
 
@@ -28,6 +29,7 @@ namespace osu.Game.Rulesets.Sticks
         public double CoordinatedWork { get; init; }
         public double PlayableSeconds { get; init; }
         public double NormalizedCoordinationDemand { get; init; }
+        public double MechanicalNoteCount { get; init; }
     }
 
     internal static class SticksDifficultyModel
@@ -36,6 +38,19 @@ namespace osu.Game.Rulesets.Sticks
         private const double skill_norm_exponent = 3.3;
         private const double maximum_coordination_skill = 8;
         private const double reorientation_scale = 11;
+        private const double reorientation_speed_midpoint = 0.82;
+        private const double reorientation_speed_slope = 10;
+
+        // Reference CS 4 angular acceptance bounds used to distinguish forced slider tracking
+        // from paths that can be held stationary, keeping underlying Control CS-invariant.
+        private static readonly double reference_precise_half_angle =
+            SticksHitObject.HitAngleForCircleSize(SticksDifficultyScaling.REFERENCE_CIRCLE_SIZE) / 2;
+        private static readonly double reference_lenient_half_angle = reference_precise_half_angle * 1.5;
+        // Smoothly reaches full tracking credit by 41.25° (34.375° stationary leeway + 6.875° forced motion).
+        private static readonly double reference_tracking_ramp_span = reference_precise_half_angle / 2;
+        private static readonly double max_reversal_pace = Math.Pow(0.4 / 0.1, 0.6);
+        private const double mean_pace_tolerance = 1e-9;
+        private const int max_pace_integration_depth = 20;
 
         private const double mechanical_decay = 0.3;
         private const double control_decay = 0.45;
@@ -45,6 +60,10 @@ namespace osu.Game.Rulesets.Sticks
         private const double reading_harmonic_scale = 1;
         private const double control_harmonic_scale = 5;
         private const double coordination_harmonic_scale = 5;
+
+        // Matches osu!standard's Reading.CountTopWeightedObjectDifficulties logistic curve.
+        private const double reading_top_weighted_midpoint = 1.15;
+        private const double reading_top_weighted_slope = 5;
 
         // Retained calibration of local visual workload for coordination. Ordinary reading
         // uses SticksReadingDifficulty's per-hand sequences instead of this spatial multiplier.
@@ -88,6 +107,7 @@ namespace osu.Game.Rulesets.Sticks
             private ScalarStrainAccumulator coordination;
 
             private readonly RollbackableRankedValues mechanicalStrains = RollbackableRankedValues.CreateStrains();
+            private readonly List<(double Strain, int HeadCount)> mechanicalHeadStrains = new List<(double Strain, int HeadCount)>();
             private readonly RollbackableRankedValues readingStrains = RollbackableRankedValues.CreateStrains();
             private readonly RollbackableRankedValues controlStrains = RollbackableRankedValues.CreateStrains();
             private readonly RollbackableRankedValues coordinationStrains = RollbackableRankedValues.CreateStrains();
@@ -157,18 +177,19 @@ namespace osu.Game.Rulesets.Sticks
                 if (ObjectCount == 0)
                     return default;
 
-                double mechanicalDifficulty = mechanicalStrains.HarmonicDifficulty(mechanical_harmonic_scale);
-                double readingDifficulty = readingStrains.HarmonicDifficulty(reading_harmonic_scale);
-                double controlDifficulty = controlStrains.HarmonicDifficulty(control_harmonic_scale);
-                double coordinationDifficulty = coordinationStrains.HarmonicDifficulty(coordination_harmonic_scale);
+                double mechanicalDifficulty = mechanicalStrains.HarmonicDifficulty(mechanical_harmonic_scale, out double mechanicalWeightSum);
+                double readingDifficulty = readingStrains.HarmonicDifficulty(reading_harmonic_scale, out double readingWeightSum);
+                double controlDifficulty = controlStrains.HarmonicDifficulty(control_harmonic_scale, out double controlWeightSum);
+                double coordinationDifficulty = coordinationStrains.HarmonicDifficulty(coordination_harmonic_scale, out double coordinationWeightSum);
 
+                double effectiveOverallDifficulty = Math.Max(0, (79.5 - fullGreatWindow / 2) / 6);
+                double timingPrecision = SticksDifficultyScaling.OverallDifficultyMultiplier(effectiveOverallDifficulty);
                 double mechanicalRating = Math.Sqrt(mechanicalDifficulty);
-                double readingRating = Math.Sqrt(readingDifficulty) * 0.85;
+                double readingRating = Math.Sqrt(readingDifficulty * timingPrecision) * 0.85;
                 double controlRating = Math.Sqrt(controlDifficulty) * 1.55;
                 double combined = pNorm(skill_norm_exponent, mechanicalRating, readingRating, controlRating);
                 double angularPrecision = angularPrecisionValues.Median();
-                double timingPrecision = SticksDifficultyScaling.OverallDifficultyMultiplier(overallDifficulty);
-                double calibratedBaseStars = SticksDifficultyScaling.CalibrateStarRating(0.89 * combined * timingPrecision);
+                double calibratedBaseStars = SticksDifficultyScaling.CalibrateStarRating(0.89 * combined);
                 double angularAdjustment = SticksDifficultyScaling.AngularPrecisionStarAdjustment(calibratedBaseStars, angularPrecision);
                 double baseStars = Math.Clamp(calibratedBaseStars + angularAdjustment, 0, 30);
 
@@ -177,7 +198,7 @@ namespace osu.Game.Rulesets.Sticks
                 // demand remains valuable and small shared workloads stay small.
                 double coordinationRating = maximum_coordination_skill * Math.Pow(coordinationWork.Participation, 1 / skill_norm_exponent);
                 double coordinated = pNorm(skill_norm_exponent, mechanicalRating, readingRating, controlRating, coordinationRating);
-                double calibrated = SticksDifficultyScaling.CalibrateStarRating(0.89 * coordinated * timingPrecision);
+                double calibrated = SticksDifficultyScaling.CalibrateStarRating(0.89 * coordinated);
                 double stars = Math.Clamp(calibrated + SticksDifficultyScaling.AngularPrecisionStarAdjustment(calibrated, angularPrecision), 0, 30);
                 double addition = stars - baseStars;
 
@@ -189,16 +210,18 @@ namespace osu.Game.Rulesets.Sticks
                     coordinationRating,
                     angularPrecision,
                     timingPrecision,
-                    mechanicalStrains.CountTopWeightedStrains(mechanicalDifficulty),
-                    readingStrains.CountTopWeightedStrains(readingDifficulty),
-                    controlStrains.CountTopWeightedStrains(controlDifficulty),
-                    coordinationStrains.CountTopWeightedStrains(coordinationDifficulty))
+                    mechanicalStrains.CountTopWeightedStrains(mechanicalDifficulty, mechanicalWeightSum),
+                    readingStrains.CountTopWeightedStrains(readingDifficulty, readingWeightSum,
+                        reading_top_weighted_midpoint, reading_top_weighted_slope),
+                    controlStrains.CountTopWeightedStrains(controlDifficulty, controlWeightSum),
+                    coordinationStrains.CountTopWeightedStrains(coordinationDifficulty, coordinationWeightSum))
                 {
                     BaseStarRating = baseStars,
                     CoordinationStarAddition = addition,
                     CoordinatedWork = coordinationWork.CoordinatedWork,
                     PlayableSeconds = coordinationWork.PlayableSeconds,
                     NormalizedCoordinationDemand = coordinationWork.NormalizedDemand,
+                    MechanicalNoteCount = calculateMechanicalNoteCount(),
                 };
             }
 
@@ -233,7 +256,10 @@ namespace osu.Game.Rulesets.Sticks
 
                 // Reset speed and rapid target changes are two assessments of the same
                 // head sequence. Keep the stronger local demand instead of adding both.
-                mechanicalStrains.Add(Math.Max(mechanical.Process(timestamp, mechanicalImpulses), reorientation.Process(timestamp, reorientationImpulse)));
+                double mechanicalStrain = Math.Max(mechanical.Process(timestamp, mechanicalImpulses), reorientation.Process(timestamp, reorientationImpulse));
+                mechanicalStrains.Add(mechanicalStrain);
+                if (mechanicalStrain > 0)
+                    mechanicalHeadStrains.Add((mechanicalStrain, group.Count));
 
                 if (controlImpulses.Count > 0)
                     controlStrains.Add(control.Process(timestamp, controlImpulses));
@@ -287,6 +313,25 @@ namespace osu.Game.Rulesets.Sticks
                 ObjectEvaluationCount += group.Count;
             }
 
+            private double calculateMechanicalNoteCount()
+            {
+                if (mechanicalHeadStrains.Count == 0)
+                    return 0;
+
+                double maxStrain = 0;
+                foreach ((double strain, int _) in mechanicalHeadStrains)
+                    maxStrain = Math.Max(maxStrain, strain);
+
+                if (maxStrain <= 0)
+                    return 0;
+
+                double count = 0;
+                foreach ((double strain, int headCount) in mechanicalHeadStrains)
+                    count += headCount * DiffUtils.Logistic(strain / maxStrain, 0.5, 12);
+
+                return count;
+            }
+
             private GroupCheckpoint captureCheckpoint() => new GroupCheckpoint(
                 mechanical.Clone(),
                 reorientation.Clone(),
@@ -294,6 +339,7 @@ namespace osu.Game.Rulesets.Sticks
                 control.Clone(),
                 coordination.Clone(),
                 mechanicalStrains.Checkpoint,
+                mechanicalHeadStrains.Count,
                 readingStrains.Checkpoint,
                 controlStrains.Checkpoint,
                 coordinationStrains.Checkpoint,
@@ -310,6 +356,12 @@ namespace osu.Game.Rulesets.Sticks
                 control.CopyFrom(checkpoint.Control);
                 coordination.CopyFrom(checkpoint.Coordination);
                 mechanicalStrains.RollbackTo(checkpoint.MechanicalStrainCount);
+                if (mechanicalHeadStrains.Count > checkpoint.MechanicalHeadStrainCount)
+                {
+                    mechanicalHeadStrains.RemoveRange(
+                        checkpoint.MechanicalHeadStrainCount,
+                        mechanicalHeadStrains.Count - checkpoint.MechanicalHeadStrainCount);
+                }
                 readingStrains.RollbackTo(checkpoint.ReadingStrainCount);
                 controlStrains.RollbackTo(checkpoint.ControlStrainCount);
                 coordinationStrains.RollbackTo(checkpoint.CoordinationStrainCount);
@@ -332,6 +384,7 @@ namespace osu.Game.Rulesets.Sticks
                 PerSideStrainAccumulator Control,
                 ScalarStrainAccumulator Coordination,
                 int MechanicalStrainCount,
+                int MechanicalHeadStrainCount,
                 int ReadingStrainCount,
                 int ControlStrainCount,
                 int CoordinationStrainCount,
@@ -383,8 +436,10 @@ namespace osu.Game.Rulesets.Sticks
                         effectiveInterval(timestamp - previous.EndTime, clockRate) / 2));
                     transitionGap /= Math.Clamp((transitionGap / Math.Max(1, fullGreatWindow)) / 0.93, 0.92, 1);
                     double displacement = Math.Sin(Math.Abs(SticksHitObject.DeltaAngle(previous.EndAngle, current.Angle)) * Math.PI / 360);
-                    // Squared displacement at speed, weighted by event frequency.
-                    transition = reorientation_scale * Math.Pow(125 / transitionGap, 3) * displacement * displacement;
+                    double speedRatio = 125 / transitionGap;
+                    double speedGate = DiffUtils.Logistic(speedRatio, reorientation_speed_midpoint, reorientation_speed_slope);
+                    // Squared displacement at speed, weighted by event frequency and faded out smoothly at slower tempos.
+                    transition = reorientation_scale * Math.Pow(speedRatio, 3) * speedGate * displacement * displacement;
                 }
             }
 
@@ -396,6 +451,48 @@ namespace osu.Game.Rulesets.Sticks
             return impulse;
         }
 
+        private readonly struct SliderSegment
+        {
+            public readonly double TargetAngle;
+            public readonly double Speed;
+
+            public SliderSegment(double targetAngle, double speed)
+            {
+                TargetAngle = targetAngle;
+                Speed = speed;
+            }
+        }
+
+        private readonly struct ForcedSliderPiece
+        {
+            public readonly int LegIndex;
+            public readonly double ForcedDistance;
+            public readonly double Speed;
+
+            public ForcedSliderPiece(int legIndex, double forcedDistance, double speed)
+            {
+                LegIndex = legIndex;
+                ForcedDistance = forcedDistance;
+                Speed = speed;
+            }
+        }
+
+        // Within one tolerance interval, widening the band shortens only the first forced
+        // piece of each leg. The other pieces keep their displacement and their bounded pace.
+        private struct SliderLegPace
+        {
+            public double FirstPace;
+            public double DistanceAtMidpoint;
+            public double LaterDistance;
+            public double WeightedDifference;
+
+            public readonly double At(double distanceChange) => WeightedDifference == 0
+                ? FirstPace
+                : FirstPace + WeightedDifference / Math.Max(LaterDistance, DistanceAtMidpoint + distanceChange);
+        }
+
+        private static double smoothStep(double t) => t * t * (3 - 2 * t);
+
         private static double controlImpulse(SticksHitObject current, double clockRate)
         {
             if (isStationarySustain(current))
@@ -405,30 +502,241 @@ namespace osu.Game.Rulesets.Sticks
                 return 0;
 
             double durationSeconds = Math.Max(0.025, slider.Duration / 1000 / clockRate);
-            double angularVelocity = slider.TotalAngularDistance / durationSeconds;
-            double motion = SliderMotionStrain(angularVelocity);
-            double shortestSegmentSeconds = Enumerable.Range(0, slider.SegmentCount)
-                                                      .Select(slider.SegmentDurationAt)
-                                                      .DefaultIfEmpty(slider.Duration)
-                                                      .Min() / 1000 / clockRate;
-            int reversalCount = 0;
-
-            for (int segment = 1; segment < slider.SegmentCount; segment++)
-            {
-                if (slider.HasTimedSegments
-                    ? slider.SegmentEndsWithReversal(segment - 1)
-                    : Math.Sign(slider.SegmentArcAngleAt(segment - 1)) != Math.Sign(slider.SegmentArcAngleAt(segment)))
-                    reversalCount++;
-            }
-
-            double reversal = reversalCount == 0
-                ? 0
-                : 0.3 * Math.Log2(reversalCount + 1)
-                      * Math.Pow(0.4 / Math.Max(0.1, shortestSegmentSeconds), 0.6)
-                      * Math.Pow(Math.Max(angularVelocity, 60) / 120, 0.35);
             double endurance = 1 + 0.06 * Math.Log2(1 + durationSeconds);
 
-            return (0.3 + motion + reversal) * endurance;
+            // The tolerance intervals depend only on the path. A timing edit changes piece speeds
+            // continuously, including when two adjacent speeds become exactly equal.
+            Span<SliderSegment> segments = stackalloc SliderSegment[slider.SegmentCount];
+            double cumulativeTarget = 0;
+            bool movesForward = false;
+            bool movesBackward = false;
+
+            for (int segment = 0; segment < segments.Length; segment++)
+            {
+                double arc = slider.SegmentArcAngleAt(segment);
+                double seconds = Math.Max(0, slider.SegmentDurationAt(segment) / 1000 / clockRate);
+                cumulativeTarget += arc;
+                movesForward |= arc > 0;
+                movesBackward |= arc < 0;
+                segments[segment] = new SliderSegment(cumulativeTarget, seconds > 0 ? Math.Abs(arc) / seconds : double.PositiveInfinity);
+            }
+
+            double baseInitialSlack = reference_precise_half_angle + reference_lenient_half_angle;
+            double baseReversalSlack = 2 * reference_lenient_half_angle;
+            double span = reference_tracking_ramp_span;
+
+            // A monotone path has the same effective travel at every supported tolerance, even with dwells or speed changes.
+            if (!movesForward || !movesBackward)
+            {
+                double absArc = Math.Abs(cumulativeTarget);
+                if (absArc <= baseInitialSlack)
+                    return 0.15;
+
+                double trackingFactor = smoothStep(Math.Clamp((absArc - baseInitialSlack) / span, 0, 1));
+                double angularVelocity = absArc / durationSeconds;
+                double motion = SliderMotionStrain(angularVelocity);
+                return 0.15 * (1 - trackingFactor) + (0.3 + motion) * endurance * trackingFactor;
+            }
+
+            // Average across tolerance widenings, splitting where an endpoint crosses the head
+            // constraint or the tracking band of an earlier endpoint. SticksSlider caps the path at 16 segments.
+            Span<double> breakpoints = stackalloc double[2 + segments.Length * (segments.Length + 1) / 2];
+            int breakpointCount = collectBreakpoints(segments, baseInitialSlack, baseReversalSlack, span, breakpoints);
+            double totalImpulse = 0;
+            for (int i = 0; i < breakpointCount - 1; i++)
+                totalImpulse += integrateControlInterval(segments, durationSeconds, endurance, breakpoints[i], breakpoints[i + 1]);
+
+            return totalImpulse;
+        }
+
+        private static int collectBreakpoints(ReadOnlySpan<SliderSegment> segments,
+                                              double baseInitialSlack, double baseReversalSlack, double span,
+                                              Span<double> destination)
+        {
+            int count = 0;
+            destination[count++] = 0;
+            destination[count++] = 1;
+
+            for (int s = 0; s < segments.Length; s++)
+            {
+                double targetS = segments[s].TargetAngle;
+                double h1 = Math.Abs(targetS) - baseInitialSlack;
+                if (h1 > 1e-12 && h1 < span - 1e-12)
+                    destination[count++] = h1 / span;
+
+                for (int r = 0; r < s; r++)
+                {
+                    double h2 = Math.Abs(targetS - segments[r].TargetAngle) - baseReversalSlack;
+                    if (h2 > 1e-12 && h2 < span - 1e-12)
+                        destination[count++] = h2 / span;
+                }
+            }
+
+            destination.Slice(0, count).Sort();
+            int uniqueCount = 1;
+            for (int read = 1; read < count; read++)
+            {
+                if (destination[read] - destination[uniqueCount - 1] > 1e-12)
+                    destination[uniqueCount++] = destination[read];
+            }
+            return uniqueCount;
+        }
+
+        private static double integrateControlInterval(ReadOnlySpan<SliderSegment> segments, double durationSeconds, double endurance,
+                                                       double lower, double upper)
+        {
+            double mass = smoothStep(upper) - smoothStep(lower);
+            double midpoint = (lower + upper) * 0.5;
+            double toleranceWidening = midpoint * reference_tracking_ramp_span;
+            double precise = reference_precise_half_angle + toleranceWidening * 0.5;
+            double lenient = reference_lenient_half_angle + toleranceWidening * 0.5;
+            double initialSlack = precise + lenient;
+            double reversalSlack = 2 * lenient;
+
+            double lo = -precise;
+            double hi = precise;
+            double totalForcedDistance = 0;
+
+            int segmentCount = segments.Length;
+            Span<double> legForcedDistances = stackalloc double[segmentCount];
+            Span<ForcedSliderPiece> pieces = stackalloc ForcedSliderPiece[segmentCount];
+            int legCount = 0;
+            int lastDirection = 0;
+            int pieceCount = 0;
+
+            for (int i = 0; i < segmentCount; i++)
+            {
+                double target = segments[i].TargetAngle;
+                double bandLo = target - lenient;
+                double bandHi = target + lenient;
+                double intersectLo = Math.Max(lo, bandLo);
+                double intersectHi = Math.Min(hi, bandHi);
+
+                if (intersectLo <= intersectHi)
+                {
+                    lo = intersectLo;
+                    hi = intersectHi;
+                    continue;
+                }
+
+                int direction;
+                double stepForced;
+
+                if (bandLo > hi)
+                {
+                    stepForced = bandLo - hi;
+                    direction = 1;
+                    lo = hi = bandLo;
+                }
+                else
+                {
+                    stepForced = lo - bandHi;
+                    direction = -1;
+                    lo = hi = bandHi;
+                }
+
+                totalForcedDistance += stepForced;
+
+                if (legCount == 0 || lastDirection != direction)
+                {
+                    legForcedDistances[legCount++] = stepForced;
+                    lastDirection = direction;
+                }
+                else
+                {
+                    legForcedDistances[legCount - 1] += stepForced;
+                }
+
+                pieces[pieceCount++] = new ForcedSliderPiece(legCount - 1, stepForced, segments[i].Speed);
+            }
+
+            if (legCount == 0)
+                return 0.15 * mass;
+
+            int reversalCount = legCount - 1;
+            double effectiveDistance = totalForcedDistance + initialSlack + reversalSlack * reversalCount;
+            double angularVelocity = effectiveDistance / durationSeconds;
+            // Lost forced distance is exactly replaced by additional slack, so motion and the
+            // effective distance used to bound each piece's pace are constant on this interval.
+            double impulse = (0.3 + SliderMotionStrain(angularVelocity)) * mass;
+            if (reversalCount == 0)
+                return impulse * endurance;
+
+            Span<SliderLegPace> legPaces = stackalloc SliderLegPace[legCount];
+            int previousLeg = -1;
+            for (int p = 0; p < pieceCount; p++)
+            {
+                ForcedSliderPiece piece = pieces[p];
+                int leg = piece.LegIndex;
+                double legEffectiveDistance = legForcedDistances[leg] + (leg == 0 ? initialSlack : reversalSlack);
+                double piecePace = !double.IsFinite(piece.Speed)
+                    ? max_reversal_pace
+                    : Math.Min(max_reversal_pace, Math.Pow(0.4 * piece.Speed / Math.Max(1e-9, legEffectiveDistance), 0.6));
+                if (leg != previousLeg)
+                {
+                    legPaces[leg] = new SliderLegPace { FirstPace = piecePace, DistanceAtMidpoint = legForcedDistances[leg] };
+                    previousLeg = leg;
+                }
+                else
+                {
+                    legPaces[leg].LaterDistance += piece.ForcedDistance;
+                    legPaces[leg].WeightedDifference += piece.ForcedDistance * (piecePace - legPaces[leg].FirstPace);
+                }
+            }
+
+            double peakFirstPace = 0;
+            bool varies = false;
+            foreach (SliderLegPace leg in legPaces)
+            {
+                peakFirstPace = Math.Max(peakFirstPace, leg.FirstPace);
+                varies |= leg.WeightedDifference != 0;
+            }
+
+            double integratedPace = peakFirstPace * mass;
+            if (varies)
+            {
+                double startPace = peakPaceAt(legPaces, midpoint, lower);
+                double midPace = peakPaceAt(legPaces, midpoint, midpoint);
+                double endPace = peakPaceAt(legPaces, midpoint, upper);
+                integratedPace = integratePeakPace(legPaces, midpoint, lower, upper, startPace, midPace, endPace, max_pace_integration_depth);
+            }
+
+            double reversalScale = 0.3 * Math.Log2(legCount) * Math.Pow(Math.Max(angularVelocity, 60) / 120, 0.35);
+            return (impulse + reversalScale * integratedPace) * endurance;
+        }
+
+        private static double peakPaceAt(ReadOnlySpan<SliderLegPace> legs, double intervalMidpoint, double u)
+        {
+            double distanceChange = (intervalMidpoint - u) * reference_tracking_ramp_span;
+            double peak = 0;
+            foreach (SliderLegPace leg in legs)
+                peak = Math.Max(peak, leg.At(distanceChange));
+            return peak;
+        }
+
+        private static double integratePeakPace(ReadOnlySpan<SliderLegPace> legs, double intervalMidpoint, double lower, double upper,
+                                                double paceStart, double paceMiddle, double paceEnd, int remainingDepth)
+        {
+            double middle = (lower + upper) * 0.5;
+            double left = (lower + middle) * 0.5;
+            double right = (middle + upper) * 0.5;
+            double paceLeft = peakPaceAt(legs, intervalMidpoint, left);
+            double paceRight = peakPaceAt(legs, intervalMidpoint, right);
+
+            // Adaptive Simpson quadrature of peak pace times the smoothstep density. Check
+            // the unweighted pace as well since the density vanishes at the endpoints.
+            static double density(double u) => 6 * u * (1 - u);
+            double ends = density(lower) * paceStart + density(upper) * paceEnd;
+            double centre = density(middle) * paceMiddle;
+            double coarse = (ends + 4 * centre) / 6;
+            double fine = (ends + 2 * centre + 4 * (density(left) * paceLeft + density(right) * paceRight)) / 12;
+            double coarsePace = (paceStart + 4 * paceMiddle + paceEnd) / 6;
+            double finePace = (paceStart + 4 * paceLeft + 2 * paceMiddle + 4 * paceRight + paceEnd) / 12;
+            if (remainingDepth == 0 || Math.Max(Math.Abs(fine - coarse), Math.Abs(finePace - coarsePace)) <= 15 * mean_pace_tolerance)
+                return (upper - lower) * (fine + (fine - coarse) / 15);
+
+            return integratePeakPace(legs, intervalMidpoint, lower, middle, paceStart, paceLeft, paceMiddle, remainingDepth - 1)
+                   + integratePeakPace(legs, intervalMidpoint, middle, upper, paceMiddle, paceRight, paceEnd, remainingDepth - 1);
         }
 
         internal static double SliderMotionStrain(double angularVelocity)
@@ -689,7 +997,9 @@ namespace osu.Game.Rulesets.Sticks
                 }
             }
 
-            public double HarmonicDifficulty(double harmonicScale)
+            public double HarmonicDifficulty(double harmonicScale) => HarmonicDifficulty(harmonicScale, out _);
+
+            public double HarmonicDifficulty(double harmonicScale, out double weightSum)
             {
                 ensureHarmonicWeights(harmonicScale);
 
@@ -699,9 +1009,10 @@ namespace osu.Game.Rulesets.Sticks
                 // delta would reassociate those additions, so this exact path still visits each
                 // ranked value while reusing all already-calculated weights.
                 double difficulty = 0;
+                weightSum = 0;
                 int index = 0;
                 LastHarmonicVisitCount = 0;
-                accumulateHarmonic(root, ref index, ref difficulty);
+                accumulateHarmonic(root, ref index, ref difficulty, ref weightSum);
                 return difficulty;
             }
 
@@ -725,23 +1036,42 @@ namespace osu.Game.Rulesets.Sticks
             }
 
             /// <summary>
-            /// Counts strains relative to the top strain using osu!standard's difficult-strain
-            /// weighting. This is consumed by its performance miss penalty, where a miss on a
-            /// map with only a few difficult moments is more significant than one on a map with
-            /// many similarly difficult moments.
+            /// Counts strains relative to the representative top strain using osu!standard's
+            /// HarmonicSkill weighting (normalised by the actual harmonic weight sum). This is
+            /// consumed by its performance miss penalty, where a miss on a map with only a few
+            /// difficult moments is more significant than one on a map with many similarly
+            /// difficult moments.
             /// </summary>
-            public double CountTopWeightedStrains(double difficultyValue)
+            public double CountTopWeightedStrains(double difficultyValue, double weightSum,
+                                                  double midpoint = 0.88, double slope = 10)
+            {
+                if (root == null || weightSum <= 0)
+                    return 0;
+
+                double consistentTopStrain = difficultyValue / weightSum;
+                if (consistentTopStrain <= 0)
+                    return 0;
+
+                double count = 0;
+                accumulateTopWeightedStrains(root, consistentTopStrain, midpoint, slope, ref count);
+                return count;
+            }
+
+            /// <summary>
+            /// Estimates the number of relevant high-strain objects relative to the peak strain,
+            /// matching osu!standard's Speed.RelevantObjectCount.
+            /// </summary>
+            public double RelevantObjectCount()
             {
                 if (root == null)
                     return 0;
 
-                // This is the same DecayWeight and weighting curve used by lazer's StrainSkill.
-                double consistentTopStrain = difficultyValue * (1 - 0.9);
-                if (consistentTopStrain == 0)
-                    return Count;
+                double maxStrain = descending ? minimum(root).Key.Value : maximum(root).Key.Value;
+                if (maxStrain <= 0)
+                    return 0;
 
                 double count = 0;
-                accumulateTopWeightedStrains(root, consistentTopStrain, ref count);
+                accumulateRelevantObjects(root, maxStrain, ref count);
                 return count;
             }
 
@@ -763,25 +1093,38 @@ namespace osu.Game.Rulesets.Sticks
                 }
             }
 
-            private void accumulateHarmonic(Node node, ref int index, ref double difficulty)
+            private void accumulateHarmonic(Node node, ref int index, ref double difficulty, ref double weightSum)
             {
                 if (node == null)
                     return;
 
-                accumulateHarmonic(node.Left, ref index, ref difficulty);
-                difficulty += node.Key.Value * harmonicWeights[index++];
+                accumulateHarmonic(node.Left, ref index, ref difficulty, ref weightSum);
+                double weight = harmonicWeights[index++];
+                weightSum += weight;
+                difficulty += node.Key.Value * weight;
                 LastHarmonicVisitCount++;
-                accumulateHarmonic(node.Right, ref index, ref difficulty);
+                accumulateHarmonic(node.Right, ref index, ref difficulty, ref weightSum);
             }
 
-            private static void accumulateTopWeightedStrains(Node node, double consistentTopStrain, ref double count)
+            private static void accumulateTopWeightedStrains(Node node, double consistentTopStrain,
+                                                             double midpoint, double slope, ref double count)
             {
                 if (node == null)
                     return;
 
-                accumulateTopWeightedStrains(node.Left, consistentTopStrain, ref count);
-                count += 1.1 / (1 + Math.Exp(-10 * (node.Key.Value / consistentTopStrain - 0.88)));
-                accumulateTopWeightedStrains(node.Right, consistentTopStrain, ref count);
+                accumulateTopWeightedStrains(node.Left, consistentTopStrain, midpoint, slope, ref count);
+                count += DiffUtils.Logistic(node.Key.Value / consistentTopStrain, midpoint, slope, 1.1);
+                accumulateTopWeightedStrains(node.Right, consistentTopStrain, midpoint, slope, ref count);
+            }
+
+            private static void accumulateRelevantObjects(Node node, double maxStrain, ref double count)
+            {
+                if (node == null)
+                    return;
+
+                accumulateRelevantObjects(node.Left, maxStrain, ref count);
+                count += DiffUtils.Logistic(node.Key.Value / maxStrain, 0.5, 12.0);
+                accumulateRelevantObjects(node.Right, maxStrain, ref count);
             }
 
             private double valueAtRank(Node node, int rank)
@@ -913,6 +1256,14 @@ namespace osu.Game.Rulesets.Sticks
             {
                 while (node.Left != null)
                     node = node.Left;
+
+                return node;
+            }
+
+            private static Node maximum(Node node)
+            {
+                while (node.Right != null)
+                    node = node.Right;
 
                 return node;
             }

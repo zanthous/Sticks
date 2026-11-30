@@ -25,8 +25,12 @@ namespace osu.Game.Rulesets.Sticks
 {
     public class SticksDifficultyCalculator : DifficultyCalculator
     {
-        // Recalculate with moderated control strain above the original slider speed range.
-        public override int Version => 202609163;
+        // Rebalanced difficulty and PP model (rate-adjusted OD in Reading, interval-intersection Control,
+        // speed-gated Reorientation, per-head Mechanical note count and exact profile PP).
+        public const int CurrentVersion = 202611291;
+        public const int DisplayVersion = 2;
+
+        public override int Version => CurrentVersion;
 
         private SticksDifficultyModel.IncrementalState incrementalState;
         private IBeatmap incrementalBeatmap;
@@ -37,6 +41,7 @@ namespace osu.Game.Rulesets.Sticks
         private float incrementalOverallDifficulty;
         private int incrementalMaxCombo;
         private int incrementalAccuracyObjectCount;
+        private int incrementalClickObjectCount;
         private int incrementalTrackingObjectCount;
         private int incrementalTailObjectCount;
         private int processedDifficultyCheckpointCount;
@@ -107,11 +112,13 @@ namespace osu.Game.Rulesets.Sticks
                 AngularPrecision = difficulty.AngularPrecision,
                 TimingPrecision = difficulty.TimingPrecision,
                 AccuracyObjectCount = incrementalAccuracyObjectCount,
+                ClickObjectCount = incrementalClickObjectCount,
                 TrackingObjectCount = incrementalTrackingObjectCount,
                 TailObjectCount = incrementalTailObjectCount,
                 OverallDifficulty = overallDifficulty,
                 ClockRate = clockRate,
                 MechanicalDifficultStrainCount = difficulty.MechanicalDifficultStrainCount,
+                MechanicalNoteCount = difficulty.MechanicalNoteCount,
                 ReadingDifficultStrainCount = difficulty.ReadingDifficultStrainCount,
                 ControlDifficultStrainCount = difficulty.ControlDifficultStrainCount,
                 CoordinationDifficultStrainCount = difficulty.CoordinationDifficultStrainCount,
@@ -144,6 +151,7 @@ namespace osu.Game.Rulesets.Sticks
                 incrementalOverallDifficulty = overallDifficulty;
                 incrementalMaxCombo = 0;
                 incrementalAccuracyObjectCount = 0;
+                incrementalClickObjectCount = 0;
                 incrementalTrackingObjectCount = 0;
                 incrementalTailObjectCount = 0;
             }
@@ -157,6 +165,8 @@ namespace osu.Game.Rulesets.Sticks
                 {
                     incrementalState.Append(sticksHitObject);
                     incrementalAccuracyObjectCount++;
+                    if (sticksHitObject is SticksClick or SticksSlice)
+                        incrementalClickObjectCount++;
                 }
 
                 accumulateScoringObjects(hitObject, cancellationToken);

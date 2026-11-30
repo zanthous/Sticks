@@ -10,6 +10,7 @@ using osu.Game.Rulesets.Sticks.Difficulty;
 using osu.Game.Rulesets.Sticks.Edit.Setup;
 using osu.Game.Rulesets.Sticks.Mods;
 using osu.Game.Rulesets.Sticks.Objects;
+using osu.Game.Rulesets.Sticks.Profiles;
 using osu.Game.Rulesets.Sticks.Scoring;
 using osu.Game.Scoring;
 using osuTK;
@@ -192,6 +193,216 @@ namespace osu.Game.Rulesets.Sticks.Tests
         }
 
         [Test]
+        public void TestMechanicalAllocatesMistakesWorstCaseOntoRelevantNotes()
+        {
+            var calculator = new SticksPerformanceCalculator();
+            SticksDifficultyAttributes concentrated = performanceAttributes();
+            concentrated.MechanicalNoteCount = 15;
+
+            SticksDifficultyAttributes sustained = performanceAttributes();
+            sustained.MechanicalNoteCount = 80;
+
+            ScoreInfo imperfectWithMisses = scoreWithHeadResults(80, 10, 0, 10, 20, 0, 10, 60);
+
+            var concentratedPerf = (SticksPerformanceAttributes)calculator.Calculate(imperfectWithMisses, concentrated);
+            var sustainedPerf = (SticksPerformanceAttributes)calculator.Calculate(imperfectWithMisses, sustained);
+
+            // Exhausting all relevant mechanical notes (15 + (100 - 15) * 0.1 = 23.5) must zero Mechanical PP,
+            // matching osu!standard's Speed calculation rather than falling back to TimingAccuracy.
+            ScoreInfo exhaustedRelevantNotes = scoreWithHeadResults(75, 0, 0, 25, 20, 0, 10, 40);
+            var exhaustedPerf = (SticksPerformanceAttributes)calculator.Calculate(exhaustedRelevantNotes, concentrated);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(concentratedPerf.Mechanical, Is.LessThan(sustainedPerf.Mechanical),
+                    "Concentrating timing mistakes onto fewer mechanically relevant notes must lower Mechanical PP.");
+                Assert.That(exhaustedPerf.Mechanical, Is.Zero,
+                    "Missing at least as many heads as the relevant mechanical note pool must zero Mechanical PP.");
+                Assert.That(exhaustedPerf.Reading, Is.GreaterThan(0));
+            });
+        }
+
+        [Test]
+        public void TestPartialScoreCannotManufactureUnrecordedGreatsInMechanical()
+        {
+            var calculator = new SticksPerformanceCalculator();
+            SticksDifficultyAttributes attributes = performanceAttributes();
+            attributes.AccuracyObjectCount = 100;
+            attributes.MechanicalNoteCount = 30;
+
+            // Only 20 timing judgements recorded on a 100-object map, all missed: must zero Mechanical
+            // rather than padding up to 100 and filling unrecorded slots with Greats.
+            ScoreInfo partialAllMiss = scoreWithHeadResults(0, 0, 0, 20, 0, 0, 0, 0);
+            var partialAllMissPerf = (SticksPerformanceAttributes)calculator.Calculate(partialAllMiss, attributes);
+
+            // Partial record with 10 Greats and 10 Misses must not exceed a 20-note map with the same counts.
+            ScoreInfo partialHalfMiss = scoreWithHeadResults(10, 0, 0, 10, 0, 0, 0, 10);
+            SticksDifficultyAttributes twentyNoteMap = performanceAttributes();
+            twentyNoteMap.AccuracyObjectCount = 20;
+            twentyNoteMap.MechanicalNoteCount = 20;
+            var partialHalfPerf = (SticksPerformanceAttributes)calculator.Calculate(partialHalfMiss, attributes);
+            var fullTwentyPerf = (SticksPerformanceAttributes)calculator.Calculate(partialHalfMiss, twentyNoteMap);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(partialAllMissPerf.Mechanical, Is.Zero);
+                Assert.That(partialHalfPerf.Mechanical, Is.EqualTo(fullTwentyPerf.Mechanical).Within(1e-7));
+            });
+        }
+
+        [Test]
+        public void TestStoredScoreAggregateFallbackAppliesDeviationAndPreservesDirectionalMeh()
+        {
+            var calculator = new SticksPerformanceCalculator();
+            SticksDifficultyAttributes directionalAttrs = performanceAttributes();
+            directionalAttrs.StarRating = 10;
+            directionalAttrs.MechanicalDifficulty = 12;
+            directionalAttrs.ReadingDifficulty = 4.5;
+            directionalAttrs.ControlDifficulty = 7;
+            directionalAttrs.CoordinationDifficulty = 7;
+            directionalAttrs.AccuracyObjectCount = 39;
+            directionalAttrs.ClickObjectCount = 0;
+            directionalAttrs.MechanicalNoteCount = 12;
+            directionalAttrs.MechanicalDifficultStrainCount = 12;
+            directionalAttrs.MaxCombo = 149;
+            directionalAttrs.TrackingObjectCount = 76;
+            directionalAttrs.TailObjectCount = 34;
+            directionalAttrs.OverallDifficulty = 9;
+
+            // Stored Realm score without HitEvents: 39 directional heads (78 raw head judgements),
+            // 26 raw misses = 13 missed heads, 2 raw Mehs = 2 timing Mehs (angle cannot be Meh).
+            var storedScore = new ScoreInfo
+            {
+                MaxCombo = 9,
+                Accuracy = 0.5136,
+                Statistics = new Dictionary<HitResult, int>
+                {
+                    [HitResult.Great] = 38,
+                    [HitResult.Ok] = 12,
+                    [HitResult.Meh] = 2,
+                    [HitResult.Miss] = 26,
+                    [HitResult.LargeTickHit] = 50,
+                    [HitResult.LargeTickMiss] = 26,
+                    [HitResult.SliderTailHit] = 13,
+                },
+                MaximumStatistics = new Dictionary<HitResult, int>
+                {
+                    [HitResult.Great] = 39,
+                    [HitResult.SmallTickHit] = 39,
+                    [HitResult.LargeTickHit] = 76,
+                    [HitResult.SliderTailHit] = 34,
+                },
+            };
+
+            // Compare against a live HitEvents score with identical totals (18G/6Ok/2Meh/13Miss timing, 20G/6Ok/0Meh/13Miss angle).
+            var liveEvents = new List<HitEvent>();
+            for (int i = 0; i < 18; i++) liveEvents.Add(hitEvent(0, HitResult.Great, new SticksFlick()));
+            for (int i = 0; i < 6; i++) liveEvents.Add(hitEvent(0, HitResult.Ok, new SticksFlick()));
+            for (int i = 0; i < 2; i++) liveEvents.Add(hitEvent(0, HitResult.Meh, new SticksFlick()));
+            for (int i = 0; i < 13; i++) liveEvents.Add(hitEvent(0, HitResult.Miss, new SticksFlick()));
+            for (int i = 0; i < 20; i++) liveEvents.Add(hitEvent(0, HitResult.Great, new SticksAngleComponent()));
+            for (int i = 0; i < 6; i++) liveEvents.Add(hitEvent(0, HitResult.Ok, new SticksAngleComponent()));
+            for (int i = 0; i < 13; i++) liveEvents.Add(hitEvent(0, HitResult.Miss, new SticksAngleComponent()));
+            for (int i = 0; i < 50; i++) liveEvents.Add(hitEvent(0, HitResult.LargeTickHit, new SticksSliderTick()));
+            for (int i = 0; i < 26; i++) liveEvents.Add(hitEvent(0, HitResult.LargeTickMiss, new SticksSliderTick()));
+            for (int i = 0; i < 13; i++) liveEvents.Add(hitEvent(0, HitResult.SliderTailHit, new SticksSliderTail()));
+
+            var liveScore = new ScoreInfo
+            {
+                MaxCombo = 9,
+                Accuracy = 0.5136,
+                HitEvents = liveEvents,
+            };
+
+            var storedPerf = (SticksPerformanceAttributes)calculator.Calculate(storedScore, directionalAttrs);
+            var livePerf = (SticksPerformanceAttributes)calculator.Calculate(liveScore, directionalAttrs);
+
+            // On an all-click map, 2 raw Mehs represent 1 timing Meh (clicks record timing twice),
+            // giving slightly better deviation than 2 timing Mehs on a directional-only map.
+            SticksDifficultyAttributes clickOnlyAttrs = performanceAttributes();
+            clickOnlyAttrs.StarRating = directionalAttrs.StarRating;
+            clickOnlyAttrs.MechanicalDifficulty = directionalAttrs.MechanicalDifficulty;
+            clickOnlyAttrs.ReadingDifficulty = directionalAttrs.ReadingDifficulty;
+            clickOnlyAttrs.ControlDifficulty = directionalAttrs.ControlDifficulty;
+            clickOnlyAttrs.CoordinationDifficulty = directionalAttrs.CoordinationDifficulty;
+            clickOnlyAttrs.AccuracyObjectCount = 39;
+            clickOnlyAttrs.ClickObjectCount = 39;
+            clickOnlyAttrs.MechanicalNoteCount = 12;
+            clickOnlyAttrs.MechanicalDifficultStrainCount = 12;
+            clickOnlyAttrs.MaxCombo = 149;
+            clickOnlyAttrs.TrackingObjectCount = 76;
+            clickOnlyAttrs.TailObjectCount = 34;
+            clickOnlyAttrs.OverallDifficulty = 9;
+            var clickOnlyPerf = (SticksPerformanceAttributes)calculator.Calculate(storedScore, clickOnlyAttrs);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(storedPerf.Mechanical, Is.LessThan(20),
+                    "Stored score must apply worst-case relevant-note allocation instead of linear TimingAccuracy.");
+                Assert.That(Math.Abs(storedPerf.Total - livePerf.Total), Is.LessThan(3),
+                    "Stored aggregate fallback should closely track the exact live HitEvents score.");
+                Assert.That(storedPerf.Mechanical, Is.LessThan(clickOnlyPerf.Mechanical),
+                    "Directional-only maps assign all raw Mehs to timing, unlike click-only maps where Meh is recorded twice.");
+            });
+        }
+
+        [Test]
+        public void TestProfileScoreCalculationReproducesLiveHitEventPerformance()
+        {
+            var calculator = new SticksPerformanceCalculator();
+            SticksDifficultyAttributes attributes = performanceAttributes();
+            attributes.AccuracyObjectCount = 110;
+            attributes.ClickObjectCount = 10;
+
+            var events = new List<HitEvent>();
+            // 100 directional heads: asymmetrical timing vs angle splits.
+            for (int i = 0; i < 82; i++) events.Add(hitEvent(0, HitResult.Great, new SticksFlick()));
+            for (int i = 0; i < 10; i++) events.Add(hitEvent(0, HitResult.Ok, new SticksFlick()));
+            for (int i = 0; i < 3; i++) events.Add(hitEvent(0, HitResult.Meh, new SticksFlick()));
+            for (int i = 0; i < 5; i++) events.Add(hitEvent(0, HitResult.Miss, new SticksFlick()));
+            for (int i = 0; i < 90; i++) events.Add(hitEvent(0, HitResult.Great, new SticksAngleComponent()));
+            for (int i = 0; i < 5; i++) events.Add(hitEvent(0, HitResult.Ok, new SticksAngleComponent()));
+            for (int i = 0; i < 5; i++) events.Add(hitEvent(0, HitResult.Miss, new SticksAngleComponent()));
+            // 10 clicks.
+            for (int i = 0; i < 7; i++) events.Add(hitEvent(0, HitResult.Great, new SticksClick()));
+            for (int i = 0; i < 2; i++) events.Add(hitEvent(0, HitResult.Ok, new SticksClick()));
+            events.Add(hitEvent(0, HitResult.Miss, new SticksClick()));
+            // Tracking and tails.
+            for (int i = 0; i < 17; i++) events.Add(hitEvent(0, HitResult.LargeTickHit, new SticksSliderTick()));
+            for (int i = 0; i < 3; i++) events.Add(hitEvent(0, HitResult.LargeTickMiss, new SticksSliderTick()));
+            for (int i = 0; i < 8; i++) events.Add(hitEvent(0, HitResult.SliderTailHit, new SticksSliderTail()));
+            for (int i = 0; i < 2; i++) events.Add(hitEvent(0, HitResult.IgnoreMiss, new SticksSliderTail()));
+
+            var liveScore = new ScoreInfo
+            {
+                MaxCombo = 55,
+                Accuracy = 0.91,
+                HitEvents = events,
+            };
+
+            var profileScore = new SticksProfileScore
+            {
+                MaxCombo = 55,
+                Accuracy = 0.91,
+                Judgements = new[] { 82, 10, 3, 5, 90, 5, 0, 5, 7, 2, 0, 1, 17, 3, 8, 2 },
+            };
+
+            var livePerf = (SticksPerformanceAttributes)calculator.Calculate(liveScore, attributes);
+            SticksPerformanceAttributes profilePerf = calculator.Calculate(profileScore, attributes);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(profilePerf.Mechanical, Is.EqualTo(livePerf.Mechanical).Within(1e-9));
+                Assert.That(profilePerf.Reading, Is.EqualTo(livePerf.Reading).Within(1e-9));
+                Assert.That(profilePerf.Control, Is.EqualTo(livePerf.Control).Within(1e-9));
+                Assert.That(profilePerf.Coordination, Is.EqualTo(livePerf.Coordination).Within(1e-9));
+                Assert.That(profilePerf.Accuracy, Is.EqualTo(livePerf.Accuracy).Within(1e-9));
+                Assert.That(profilePerf.EffectiveMissCount, Is.EqualTo(livePerf.EffectiveMissCount).Within(1e-9));
+                Assert.That(profilePerf.Total, Is.EqualTo(livePerf.Total).Within(1e-9));
+            });
+        }
+
+        [Test]
         public void TestNoFailDoesNotChangePerformance()
         {
             var calculator = new SticksPerformanceCalculator();
@@ -248,6 +459,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
             ControlDifficulty = 1.8,
             CoordinationDifficulty = 1.5,
             MechanicalDifficultStrainCount = 25,
+            MechanicalNoteCount = 30,
             ReadingDifficultStrainCount = 20,
             ControlDifficultStrainCount = 15,
             CoordinationDifficultStrainCount = 12,

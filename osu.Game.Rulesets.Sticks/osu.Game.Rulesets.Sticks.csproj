@@ -9,8 +9,12 @@
     <Company>Zankai LLC</Company>
     <Copyright>Copyright (c) 2026 Zankai LLC</Copyright>
     <Version>0.1.0-dev</Version>
-    <!-- The newest published osu! packages. Releases build against each official release's source instead. -->
-    <OsuGameVersion Condition="'$(OsuGameVersion)' == ''">*</OsuGameVersion>
+    <!-- The newest osu! package that is not newer than the released client (2026.1117.0 has no package of its own).
+         Do not float this to the newest package: osu! publishes packages ahead of client releases, and a DLL built
+         against a newer osu! than the client fails in-game. The client then resolves osu.Game.Rulesets.Osu to
+         osu.Game by name, and every conversion throws TypeLoadException for OsuRuleset.
+         Releases build against each official release's source instead. -->
+    <OsuGameVersion Condition="'$(OsuGameVersion)' == ''">2026.1026.0</OsuGameVersion>
     <SticksLeaderboardUrl Condition="'$(SticksLeaderboardUrl)' == ''">$(STICKS_LEADERBOARD_URL)</SticksLeaderboardUrl>
   </PropertyGroup>
   <ItemGroup>

@@ -103,33 +103,53 @@ namespace osu.Game.Rulesets.Sticks.Profiles
 
         public Task Sync(int userId) => Sync(userId, null);
 
-        public async Task Sync(int userId, BeatmapManager? beatmaps)
+        public Task Sync(int userId, BeatmapManager? beatmaps) => SyncWithChanges(userId, beatmaps);
+
+        internal async Task<bool> SyncWithChanges(int userId, BeatmapManager? beatmaps)
         {
-            if (!await syncLock.WaitAsync(0).ConfigureAwait(false)) return;
+            // A sync already under way may be uploading plays this caller is waiting to see. Take the next turn
+            // rather than skipping, and report a change, because what the other sync did is not known here.
+            bool waited = !await syncLock.WaitAsync(0).ConfigureAwait(false);
+            if (waited) await syncLock.WaitAsync().ConfigureAwait(false);
             try
             {
                 var state = read();
-                if (!IsConnected(userId)) return;
+                if (!IsConnected(userId)) return waited;
                 var policy = await request<Policy>($"{ruleset_path}/policy").ConfigureAwait(false);
                 requireRuleset(policy.Ruleset, ruleset_id);
                 if (policy.Generation != SticksProfileScore.CurrentGeneration
                     || (policy.DifficultyVersion > 0 && policy.DifficultyVersion != SticksDifficultyCalculator.CurrentVersion))
                     throw new InvalidOperationException("Update Sticks to submit to the current leaderboard");
-                update(s => s.WhitelistedSets = policy.WhitelistedSets);
+
+                bool whitelistChanged = !state.WhitelistedSets.SequenceEqual(policy.WhitelistedSets);
+                if (whitelistChanged)
+                    update(s => s.WhitelistedSets = policy.WhitelistedSets);
+
                 var whitelist = new HashSet<int>(policy.WhitelistedSets);
-                if (beatmaps != null)
-                    SticksProfileRecalculator.RecalculateMissing(root, beatmaps, userId, whitelist);
-                var records = new SticksProfileStore(root).Read();
-                var stars = new SticksStarCache(root).ReadAll();
+                var store = new SticksProfileStore(root);
+                var records = store.Read();
+                int recalculated = 0;
+                if (beatmaps != null
+                    && SticksProfilePolicy.RecordsNeedingRecalculation(records, userId, whitelist, SticksDifficultyCalculator.CurrentVersion).Length > 0)
+                {
+                    recalculated = SticksProfileRecalculator.RecalculateMissing(root, beatmaps, userId, whitelist).RecalculatedScores;
+                    // Read again even when this call upgraded nothing: the profile screen may have done the
+                    // upgrading while this call waited for it, and the list read above would then be half upgraded.
+                    records = store.Read();
+                }
+
                 var candidates = SticksProfilePolicy.TopPlays(records, userId, whitelist)
                                                     .Where(s => policy.DifficultyVersion == 0 || s.DifficultyVersion == policy.DifficultyVersion)
                                                     .Take(100)
                                                     .ToArray();
+                Dictionary<string, double>? stars = null;
+                int uploadedScores = 0;
                 foreach (var score in candidates)
                 {
-                    if (!IsConnected(userId)) break;
                     string key = uploadKey(score);
                     if (state.Uploaded.TryGetValue(key, out Guid uploaded) && uploaded == score.ScoreId) continue;
+                    if (!IsConnected(userId)) break;
+                    stars ??= new SticksStarCache(root).ReadAll();
                     double? starRating = stars.TryGetValue(SticksStarCache.MakeKey(score.DifficultyVersion, score.BeatmapId, score.SourceMd5), out double sr)
                         ? sr : null;
                     // Bounded, explicit fields. No score file, hit-event stream or replay is serialised.
@@ -140,11 +160,17 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                         score.Judgements), state.Token).ConfigureAwait(false);
                     requireRuleset(submission.Ruleset, ruleset_id);
                     if (submission.Accepted)
+                    {
+                        uploadedScores++;
                         update(s => { if (s.UserId == userId && s.Token == state.Token) s.Uploaded[key] = score.ScoreId; });
+                    }
                 }
 
+                int uploadedReplays = 0;
                 if (policy.Replays is { Enabled: true } replays)
-                    await uploadReplays(userId, state.Token, replays, candidates.Take(replays.RetainedPerPlayer)).ConfigureAwait(false);
+                    uploadedReplays = await uploadReplays(userId, state.Token, replays, candidates.Take(replays.RetainedPerPlayer)).ConfigureAwait(false);
+
+                return waited || whitelistChanged || recalculated > 0 || uploadedScores > 0 || uploadedReplays > 0;
             }
             finally { syncLock.Release(); }
         }
@@ -154,17 +180,19 @@ namespace osu.Game.Rulesets.Sticks.Profiles
 
         // Each accepted top play's recording is sent once. Recordings the service could never accept are not retried;
         // temporary refusals (busy, storage full, score still changing) are retried on a later sync.
-        private async Task uploadReplays(int userId, string token, ReplayPolicy policy, IEnumerable<SticksProfileScore> plays)
+        private async Task<int> uploadReplays(int userId, string token, ReplayPolicy policy, IEnumerable<SticksProfileScore> plays)
         {
             var store = new SticksReplayStore(root);
+            int uploaded = 0;
+            // Read once up front; only refresh when a replay is actually processed.
+            var state = read();
             foreach (var score in plays)
             {
-                if (!IsConnected(userId)) return;
-                var state = read();
                 string uKey = uploadKey(score);
                 string rKey = replayKey(score);
                 if (!state.Uploaded.TryGetValue(uKey, out Guid accepted) || accepted != score.ScoreId) continue;
                 if (state.Replays.TryGetValue(rKey, out Guid handled) && handled == score.ScoreId) continue;
+                if (!IsConnected(userId)) return uploaded;
 
                 // Missing (replays disabled), an older recording format, longer or larger than allowed.
                 byte[]? raw = store.ReadForUpload(score.ScoreId, policy.MaxDurationSeconds * 1000.0);
@@ -172,6 +200,7 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                 if (body == null || body.Length > policy.MaxCompressedBytes)
                 {
                     markReplay(userId, token, rKey, score.ScoreId);
+                    state = read();
                     continue;
                 }
 
@@ -179,10 +208,16 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                 {
                     case 200:
                     case 201:
+                        uploaded++;
+                        markReplay(userId, token, rKey, score.ScoreId);
+                        state = read();
+                        break;
+
                     case 400:
                     case 413:
                     case 415:
                         markReplay(userId, token, rKey, score.ScoreId);
+                        state = read();
                         break;
 
                     case 401:
@@ -195,9 +230,10 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                         break;
 
                     default:
-                        return;
+                        return uploaded;
                 }
             }
+            return uploaded;
         }
 
         private void markReplay(int userId, string token, string key, Guid scoreId) =>

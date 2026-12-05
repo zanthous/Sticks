@@ -53,7 +53,7 @@ namespace osu.Game.Rulesets.Sticks.Profiles
         public static SticksProfileScore? Capture(ScoreInfo score, double pp, int difficultyVersion, float activationThreshold)
         {
             BeatmapInfo? map = score.BeatmapInfo;
-            if (!score.Passed || map?.Ruleset.OnlineID != 0 || !SticksProfilePolicy.TryEncodeMods(score.Mods, out uint mods))
+            if (!score.Passed || map == null || !SticksProfilePolicy.IsSupportedBeatmapRuleset(map.Ruleset) || !SticksProfilePolicy.TryEncodeMods(score.Mods, out uint mods))
                 return null;
 
             var counts = new int[JudgementCount];

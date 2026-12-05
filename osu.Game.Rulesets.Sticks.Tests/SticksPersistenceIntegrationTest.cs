@@ -17,6 +17,7 @@ using osu.Game.Audio;
 using osu.Game.Beatmaps;
 using osu.Game.Database;
 using osu.Game.Extensions;
+using osu.Game.Online.API.Requests.Responses;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Difficulty.Preprocessing;
@@ -25,8 +26,11 @@ using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring.Legacy;
 using osu.Game.Rulesets.Sticks.Beatmaps;
+using osu.Game.Rulesets.Sticks.Difficulty;
 using osu.Game.Rulesets.Sticks.Objects;
+using osu.Game.Rulesets.Sticks.Profiles;
 using osu.Game.Rulesets.UI;
+using osu.Game.Scoring;
 using osu.Game.Screens.Edit;
 using osu.Game.Tests.Visual;
 
@@ -177,6 +181,57 @@ namespace osu.Game.Rulesets.Sticks.Tests
             });
 
             AddAssert("objects survive identity restoration", objectsAreIntact);
+        }
+
+        [Test]
+        public void TestImportedPublishedDifficultyKeepsItsIdentityAndCountsOnceApproved()
+        {
+            addRulesetSetupSteps();
+            addAuthoredDifficultySetupSteps();
+            addAuthorAndSaveSteps();
+
+            AddStep("simulate a download from osu!, listed as osu!standard", () => Realm.Write(realm =>
+            {
+                // What an unranked upload to osu! gives a difficulty.
+                BeatmapInfo published = realm.Find<BeatmapInfo>(authored.BeatmapInfo.ID).AsNonNull();
+                published.Ruleset = realm.Find<RulesetInfo>("osu").AsNonNull();
+                published.OnlineID = 97531;
+                published.OnlineMD5Hash = published.MD5Hash;
+                published.Status = BeatmapOnlineStatus.Graveyard;
+            }));
+
+            AddStep("import it as osu!sticks", () =>
+            {
+                BeatmapInfo listed = beatmaps.QueryBeatmap(info => info.ID == authored.BeatmapInfo.ID).AsNonNull();
+                WorkingBeatmap restored = SticksEditorBootstrap.RestoreAuthoredDifficulty(
+                    beatmaps,
+                    Realm,
+                    beatmaps.GetWorkingBeatmap(listed, refetch: true),
+                    new SticksRuleset().RulesetInfo);
+
+                reopened = restored.GetPlayableBeatmap(new SticksRuleset().RulesetInfo);
+            });
+
+            AddAssert("objects survive the import", objectsAreIntact);
+            AddAssert("published identity survives, so a play counts once the set is approved", () =>
+            {
+                BeatmapInfo imported = beatmaps.QueryBeatmap(info => info.ID == authored.BeatmapInfo.ID).AsNonNull();
+                SticksProfileScore? record = SticksProfileScore.Capture(new ScoreInfo
+                {
+                    User = new APIUser { Id = 42, Username = "Test" },
+                    BeatmapInfo = imported,
+                    Accuracy = 0.98,
+                    MaxCombo = 3,
+                    TotalScore = 980000,
+                    Date = DateTimeOffset.UtcNow,
+                }, 100, SticksDifficultyCalculator.CurrentVersion, 0.97f);
+
+                return imported.Ruleset.ShortName == "sticks" && imported.OnlineID == 97531 && imported.Status == BeatmapOnlineStatus.Graveyard
+                       && record != null && record.BeatmapId == 97531 && record.BeatmapSetId == 24680
+                       && record.MatchesPublishedMap && !record.Ranked
+                       && !SticksProfilePolicy.IsEligible(record, new HashSet<int>())
+                       && SticksProfilePolicy.IsEligible(record, new HashSet<int> { 24680 });
+            });
         }
 
         [Test]

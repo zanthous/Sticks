@@ -1,13 +1,21 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using osu.Framework.Graphics;
+using osu.Framework.Screens;
+using osu.Framework.Testing;
+using osu.Framework.Threading;
 using osu.Game.Beatmaps;
 using osu.Game.Database;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Sticks.Configuration;
 using osu.Game.Rulesets.Sticks.Objects;
+using osu.Game.Screens;
+using osu.Game.Screens.Select;
 
 namespace osu.Game.Rulesets.Sticks.Beatmaps
 {
@@ -72,8 +80,249 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
             return restored;
         }
 
+        /// <summary>
+        /// What <see cref="CreateConvertedDifficultiesForSet"/> made.
+        /// </summary>
+        /// <param name="Created">The new Sticks difficulties, in the order of the difficulties they were made from.</param>
+        /// <param name="ForSelected">The one made from the selected difficulty, or null if that one was not converted.</param>
+        /// <param name="Failed">Difficulties which could not be converted, each with its reason.</param>
+        public sealed record ConvertedSet(IReadOnlyList<WorkingBeatmap> Created, WorkingBeatmap? ForSelected, IReadOnlyList<string> Failed)
+        {
+            public string Describe()
+            {
+                string text = Created.Count == 1 ? "Converted 1 difficulty to Sticks." : $"Converted {Created.Count} difficulties to Sticks.";
+
+                if (Failed.Count > 0)
+                    text += $" Could not convert: {string.Join("; ", Failed)}";
+
+                return text;
+            }
+        }
+
+        /// <summary>
+        /// Does for every osu!standard difficulty of the selected beatmap's set what <see cref="CreateDifficulty"/> does
+        /// for one with its converted objects retained: each gets a new editable Sticks difficulty in the same set,
+        /// named after the difficulty it was made from. One that fails is reported and does not stop the rest.
+        /// </summary>
+        /// <remarks>
+        /// After every save osu! rates every difficulty of the set again. A new difficulty takes two saves and the
+        /// set grows as it goes, so five difficulties cost eighty ratings where ten are needed, which was most of
+        /// several seconds on the game's main thread. Given the game's <paramref name="beatmapUpdater"/>, the
+        /// ratings for this set are held back while the difficulties are made and done once at the end.
+        /// </remarks>
+        public static ConvertedSet CreateConvertedDifficultiesForSet(BeatmapManager beatmapManager, RealmAccess realmAccess, WorkingBeatmap selectedBeatmap,
+                                                                     RulesetInfo standardRuleset, RulesetInfo sticksRuleset, IBeatmapUpdater? beatmapUpdater = null)
+        {
+            ArgumentNullException.ThrowIfNull(beatmapManager);
+            ArgumentNullException.ThrowIfNull(realmAccess);
+            ArgumentNullException.ThrowIfNull(selectedBeatmap);
+            ArgumentNullException.ThrowIfNull(standardRuleset);
+            ArgumentNullException.ThrowIfNull(sticksRuleset);
+
+            Guid selectedID = selectedBeatmap.BeatmapInfo.ID;
+            BeatmapInfo selectedInfo = beatmapManager.QueryBeatmap(info => info.ID == selectedID)
+                                       ?? throw new InvalidOperationException("The selected beatmap is not available in the local database.");
+            BeatmapSetInfo set = selectedInfo.BeatmapSet
+                                 ?? throw new InvalidOperationException("The selected difficulty has no beatmap set.");
+
+            // Listed before anything is made, so a new Sticks difficulty is never itself taken as a source.
+            BeatmapInfo[] sources = set.Beatmaps.Where(info => info.Ruleset.OnlineID == 0).ToArray();
+            if (sources.Length == 0)
+                throw new InvalidOperationException("This set has no osu!standard difficulty to convert.");
+
+            var created = new List<WorkingBeatmap>();
+            var failed = new List<string>();
+            WorkingBeatmap? forSelected = null;
+            Guid setID = set.ID;
+
+            // Other sets, such as one that finishes importing meanwhile, are still seen to as they are saved.
+            if (beatmapUpdater != null)
+            {
+                beatmapManager.ProcessBeatmap = (processed, scope) =>
+                {
+                    if (processed.ID != setID)
+                        beatmapUpdater.Process(processed, scope);
+                };
+            }
+
+            try
+            {
+                foreach (BeatmapInfo source in sources)
+                {
+                    try
+                    {
+                        WorkingBeatmap made = CreateDifficulty(beatmapManager, realmAccess, beatmapManager.GetWorkingBeatmap(source), standardRuleset, sticksRuleset,
+                            retainConvertedObjects: true, difficultyName: $"{source.DifficultyName} (Sticks Converted)");
+
+                        created.Add(made);
+                        if (source.ID == selectedID)
+                            forSelected = made;
+                    }
+                    catch (Exception exception)
+                    {
+                        failed.Add($"{source.DifficultyName} ({exception.Message})");
+                    }
+                }
+            }
+            finally
+            {
+                if (beatmapUpdater != null)
+                {
+                    // What the game itself sets this to when it starts (OsuGameBase).
+                    beatmapManager.ProcessBeatmap = (processed, scope) => beatmapUpdater.Process(processed, scope);
+
+                    realmAccess.Write(realm =>
+                    {
+                        if (realm.Find<BeatmapSetInfo>(setID) is BeatmapSetInfo live)
+                            beatmapUpdater.Process(live, MetadataLookupScope.None);
+                    });
+                }
+            }
+
+            // The single rating pass reads each difficulty afresh, so hand back what the database now holds.
+            if (beatmapUpdater != null)
+            {
+                for (int i = 0; i < created.Count; i++)
+                {
+                    Guid id = created[i].BeatmapInfo.ID;
+                    bool wasForSelected = ReferenceEquals(created[i], forSelected);
+
+                    if (beatmapManager.QueryBeatmap(info => info.ID == id) is BeatmapInfo rated)
+                    {
+                        created[i] = beatmapManager.GetWorkingBeatmap(rated, refetch: true);
+                        if (wasForSelected)
+                            forSelected = created[i];
+                    }
+                }
+            }
+
+            if (created.Count == 0)
+                throw new InvalidOperationException($"No difficulty could be converted: {string.Join("; ", failed)}");
+
+            return new ConvertedSet(created, forSelected, failed);
+        }
+
+        /// <summary>
+        /// The "Create converted Sticks difficulties for the selected set" button: runs
+        /// <see cref="CreateConvertedDifficultiesForSet"/> on the set of the screen's selected beatmap, then shows the one
+        /// made from the selected difficulty under osu!sticks. Unlike the single-difficulty button it does not open
+        /// the editor, as there is more than one new difficulty.
+        /// </summary>
+        public static ConvertedSet ConvertSelectedSet(IOsuScreen screen, BeatmapManager beatmapManager, RealmAccess realmAccess, RulesetStore rulesets,
+                                                      Scheduler scheduler, IBeatmapUpdater? beatmapUpdater = null)
+        {
+            ArgumentNullException.ThrowIfNull(screen);
+            ArgumentNullException.ThrowIfNull(rulesets);
+            ArgumentNullException.ThrowIfNull(scheduler);
+
+            RulesetInfo standardRuleset = rulesets.GetRuleset(0)
+                                          ?? throw new InvalidOperationException("osu!standard is unavailable.");
+            RulesetInfo sticksRuleset = rulesets.GetRuleset("sticks")
+                                        ?? throw new InvalidOperationException("Sticks is unavailable.");
+            ConvertedSet converted = CreateConvertedDifficultiesForSet(beatmapManager, realmAccess, screen.Beatmap.Value, standardRuleset, sticksRuleset, beatmapUpdater);
+
+            selectOnceListed(screen, (converted.ForSelected ?? converted.Created[0]).BeatmapInfo, sticksRuleset, beatmapManager, scheduler);
+            return converted;
+        }
+
+        /// <summary>
+        /// The "Import selected difficulty as osu!sticks map" button: runs <see cref="RestoreAuthoredDifficulty"/> on the
+        /// screen's selected beatmap, then shows it under osu!sticks.
+        /// </summary>
+        public static WorkingBeatmap ImportSelectedDifficulty(IOsuScreen screen, BeatmapManager beatmapManager, RealmAccess realmAccess, RulesetStore rulesets,
+                                                              Scheduler scheduler)
+        {
+            ArgumentNullException.ThrowIfNull(screen);
+            ArgumentNullException.ThrowIfNull(rulesets);
+            ArgumentNullException.ThrowIfNull(scheduler);
+
+            RulesetInfo sticksRuleset = rulesets.GetRuleset("sticks")
+                                        ?? throw new InvalidOperationException("Sticks is unavailable.");
+            WorkingBeatmap restored = RestoreAuthoredDifficulty(beatmapManager, realmAccess, screen.Beatmap.Value, sticksRuleset);
+
+            selectOnceListed(screen, restored.BeatmapInfo, sticksRuleset, beatmapManager, scheduler);
+            return restored;
+        }
+
+        // How long song select is left to itself after an import before the difficulty is selected, how long the
+        // difficulty must then have stayed selected before it is left alone, and when to stop trying. Milliseconds.
+        private const double wait_before_selecting = 80;
+        private const double settled_after = 600;
+        private const double give_up_after = 6000;
+
+        private static BeatmapCarousel? listOf(IOsuScreen screen) => (screen as Drawable)?.ChildrenOfType<BeatmapCarousel>().FirstOrDefault();
+
+        /// <summary>
+        /// Selects a difficulty which has only just become an osu!sticks one, under osu!sticks, and sees to it
+        /// that it stays selected.
+        /// </summary>
+        /// <remarks>
+        /// Song select's list hears of a change to a difficulty a moment after the database has it. Changing the
+        /// ruleset makes the list put itself together again, and while it still knows the difficulty as an osu!
+        /// one it selects another difficulty of the same song in its place. Song select also acts on a selection
+        /// only after a short wait, and a choice it queued up in the meantime replaces whatever is selected when
+        /// the wait is over. So the difficulty is selected once the list has had time to hear of the change, and
+        /// selected again for as long as something else takes its place.
+        /// </remarks>
+        private static void selectOnceListed(IOsuScreen screen, BeatmapInfo target, RulesetInfo sticksRuleset, BeatmapManager beatmapManager, Scheduler scheduler)
+        {
+            Guid id = target.ID;
+            var elapsed = Stopwatch.StartNew();
+            double selectedSince = -1;
+            BeatmapCarousel? list = null;
+            ScheduledDelegate? watch = null;
+
+            void check()
+            {
+                if (!screen.IsCurrentScreen() || elapsed.ElapsedMilliseconds > give_up_after)
+                {
+                    watch?.Cancel();
+                    return;
+                }
+
+                if (elapsed.ElapsedMilliseconds < wait_before_selecting)
+                    return;
+
+                list ??= listOf(screen);
+
+                // While the list is being put together again it can find nothing. Wait for it.
+                if (list != null && (!list.IsLoaded || list.IsFiltering))
+                    return;
+
+                bool current = screen.Beatmap.Value.BeatmapInfo.ID == id && screen.Ruleset.Value.ShortName == "sticks";
+                bool highlighted = list == null || list.CurrentBeatmap?.ID == id;
+
+                if (current && highlighted)
+                {
+                    if (selectedSince < 0)
+                        selectedSince = elapsed.ElapsedMilliseconds;
+
+                    if (elapsed.ElapsedMilliseconds - selectedSince > settled_after)
+                        watch?.Cancel();
+
+                    return;
+                }
+
+                selectedSince = -1;
+
+                if (!current)
+                {
+                    if (screen.Ruleset.Value.ShortName != "sticks")
+                        screen.Ruleset.Value = sticksRuleset;
+
+                    screen.Beatmap.Value = beatmapManager.GetWorkingBeatmap(target, true);
+                }
+                else if (list != null)
+                    // The game has it but the list does not show it: the list had not heard of the change when it was asked.
+                    list.CurrentBeatmap = screen.Beatmap.Value.BeatmapInfo;
+            }
+
+            watch = scheduler.AddDelayed(check, 0, true);
+        }
+
+        // difficultyName: the new difficulty's name, or null for "Sticks Converted" or "Sticks". Made unique within the set either way.
         public static WorkingBeatmap CreateDifficulty(BeatmapManager beatmapManager, RealmAccess realmAccess, WorkingBeatmap referenceBeatmap, RulesetInfo standardRuleset,
-                                                      RulesetInfo sticksRuleset, bool retainConvertedObjects)
+                                                      RulesetInfo sticksRuleset, bool retainConvertedObjects, string? difficultyName = null)
         {
             ArgumentNullException.ThrowIfNull(beatmapManager);
             ArgumentNullException.ThrowIfNull(realmAccess);
@@ -119,7 +368,7 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
                 BeatmapSetInfo copiedSet = copiedInfo.BeatmapSet
                                            ?? throw new InvalidOperationException("The copied difficulty has no beatmap set.");
 
-                copiedInfo.DifficultyName = uniqueDifficultyName(copiedSet, copiedInfo.ID, retainConvertedObjects ? "Sticks Converted" : "Sticks");
+                copiedInfo.DifficultyName = uniqueDifficultyName(copiedSet, copiedInfo.ID, difficultyName ?? (retainConvertedObjects ? "Sticks Converted" : "Sticks"));
 
                 // Save the complete carrier once while the database shell is still mode 0.
                 // BeatmapManager invokes post-save processing synchronously; switching identity

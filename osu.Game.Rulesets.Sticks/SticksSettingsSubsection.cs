@@ -37,6 +37,12 @@ namespace osu.Game.Rulesets.Sticks
         [Resolved]
         private RealmAccess realmAccess { get; set; }
 
+        [Resolved]
+        private GameHost host { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private IBeatmapUpdater beatmapUpdater { get; set; }
+
         [Resolved(CanBeNull = true)]
         private IPerformFromScreenRunner screenRunner { get; set; }
 
@@ -195,6 +201,13 @@ namespace osu.Game.Rulesets.Sticks
                 },
                 new SettingsButtonV2
                 {
+                    Text = "Create converted Sticks difficulties for the selected set",
+                    TooltipText = "Convert every osu!standard difficulty of the selected song, and save each as an editable Sticks difficulty named after it.",
+                    Keywords = new[] { "editor", "map", "compose", "convert", "set", "all" },
+                    Action = convertSelectedSet,
+                },
+                new SettingsButtonV2
+                {
                     Text = "Import selected difficulty as osu!sticks map",
                     TooltipText = "Use the selected difficulty's authored Sticks notes and switch it to osu!sticks. Its authored Sticks data must still be intact.",
                     Keywords = new[] { "import", "editor", "map", "restore", "recover", "external" },
@@ -238,17 +251,44 @@ namespace osu.Game.Rulesets.Sticks
                     if (screen is not IOsuScreen osuScreen)
                         throw new InvalidOperationException("The current screen cannot provide a selected beatmap.");
 
-                    RulesetInfo sticksRuleset = rulesetStore.GetRuleset("sticks")
-                                                ?? throw new InvalidOperationException("Sticks is unavailable.");
-                    WorkingBeatmap restored = SticksEditorBootstrap.RestoreAuthoredDifficulty(beatmapManager, realmAccess, osuScreen.Beatmap.Value, sticksRuleset);
-
-                    osuScreen.Beatmap.Value = restored;
-                    osuScreen.Ruleset.Value = restored.BeatmapInfo.Ruleset;
+                    // The game's own scheduler: this section stops updating once the settings close.
+                    SticksEditorBootstrap.ImportSelectedDifficulty(osuScreen, beatmapManager, realmAccess, rulesetStore, host.UpdateThread.Scheduler);
                     notifications?.Post(new SimpleNotification { Text = "Imported difficulty as osu!sticks." });
                 }
                 catch (Exception exception)
                 {
                     postError($"Could not restore Sticks difficulty: {exception.Message}");
+                }
+            }, new[] { typeof(SongSelect), typeof(MainMenu) });
+        }
+
+        private void convertSelectedSet()
+        {
+            if (screenRunner == null)
+            {
+                postError("The in-client Sticks editor is unavailable on this screen.");
+                return;
+            }
+
+            screenRunner.PerformFromScreen(screen =>
+            {
+                try
+                {
+                    if (screen is not IOsuScreen osuScreen)
+                        throw new InvalidOperationException("The current screen cannot provide a selected beatmap.");
+
+                    // The game's own scheduler: this section stops updating once the settings close.
+                    SticksEditorBootstrap.ConvertedSet converted = SticksEditorBootstrap.ConvertSelectedSet(osuScreen, beatmapManager, realmAccess, rulesetStore,
+                        host.UpdateThread.Scheduler, beatmapUpdater);
+
+                    if (converted.Failed.Count > 0)
+                        postError(converted.Describe());
+                    else
+                        notifications?.Post(new SimpleNotification { Text = converted.Describe() });
+                }
+                catch (Exception exception)
+                {
+                    postError($"Could not create Sticks difficulties: {exception.Message}");
                 }
             }, new[] { typeof(SongSelect), typeof(MainMenu) });
         }

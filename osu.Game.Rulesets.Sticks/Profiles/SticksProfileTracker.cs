@@ -28,7 +28,7 @@ namespace osu.Game.Rulesets.Sticks.Profiles
             // Called only for a new, saved SoloPlayer result. Never enumerate old scores.
             if (!score.ScoreInfo.Passed) return;
             ScoreInfo snapshot = Snapshot(score.ScoreInfo);
-            if (!snapshot.Passed || snapshot.BeatmapInfo?.Ruleset.OnlineID != 0
+            if (!snapshot.Passed || snapshot.BeatmapInfo == null || !SticksProfilePolicy.IsSupportedBeatmapRuleset(snapshot.BeatmapInfo.Ruleset)
                 || !SticksProfilePolicy.TryEncodeMods(snapshot.Mods, out _)) return;
             WorkingBeatmap working = beatmaps.GetWorkingBeatmap(snapshot.BeatmapInfo);
             lock (queueLock)

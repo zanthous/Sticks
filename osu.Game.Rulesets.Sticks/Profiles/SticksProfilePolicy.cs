@@ -9,6 +9,10 @@ namespace osu.Game.Rulesets.Sticks.Profiles
 {
     internal static class SticksProfilePolicy
     {
+        public static bool IsSupportedBeatmapRuleset(IRulesetInfo? ruleset) =>
+            ruleset != null && (ruleset.OnlineID == 0
+                                || (ruleset.OnlineID < 0 && string.Equals(ruleset.ShortName, "sticks", StringComparison.Ordinal)));
+
         public static bool TryEncodeMods(IEnumerable<Mod> mods, out uint mask)
         {
             mask = 0;

@@ -297,7 +297,7 @@ namespace osu.Game.Rulesets.Sticks.UI
                     starRating = stdSr;
                     isStandardFallback = true;
                 }
-                else if (map != null && double.IsFinite(map.StarRating) && map.StarRating > 0)
+                else if (map != null && map.Ruleset.OnlineID == 0 && double.IsFinite(map.StarRating) && map.StarRating > 0)
                 {
                     starRating = map.StarRating;
                     isStandardFallback = true;

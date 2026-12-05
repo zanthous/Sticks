@@ -191,6 +191,68 @@ namespace osu.Game.Rulesets.Sticks.Tests
         }
 
         [Test]
+        public void TestImportedPublishedSticksDifficultyIsCapturedAndEligible()
+        {
+            var sticksRuleset = new SticksRuleset().RulesetInfo;
+            var whitelist = new HashSet<int> { 10 };
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(SticksProfilePolicy.IsSupportedBeatmapRuleset(new RulesetInfo { OnlineID = 0, ShortName = "osu" }), Is.True);
+                Assert.That(SticksProfilePolicy.IsSupportedBeatmapRuleset(sticksRuleset), Is.True);
+                Assert.That(SticksProfilePolicy.IsSupportedBeatmapRuleset(null), Is.False);
+                Assert.That(SticksProfilePolicy.IsSupportedBeatmapRuleset(new RulesetInfo { OnlineID = 1, ShortName = "taiko" }), Is.False);
+                Assert.That(SticksProfilePolicy.IsSupportedBeatmapRuleset(new RulesetInfo { OnlineID = 2, ShortName = "fruits" }), Is.False);
+                Assert.That(SticksProfilePolicy.IsSupportedBeatmapRuleset(new RulesetInfo { OnlineID = 3, ShortName = "mania" }), Is.False);
+                Assert.That(SticksProfilePolicy.IsSupportedBeatmapRuleset(new RulesetInfo { OnlineID = -1, ShortName = "other" }), Is.False);
+            });
+
+            ScoreInfo makeScore(RulesetInfo ruleset, BeatmapOnlineStatus status, string? onlineMd5 = null) => new ScoreInfo
+            {
+                User = new APIUser { Id = 42, Username = "Test" },
+                BeatmapInfo = new BeatmapInfo(ruleset)
+                {
+                    OnlineID = 1,
+                    BeatmapSet = new BeatmapSetInfo { OnlineID = 10 },
+                    MD5Hash = Entry().SourceMd5,
+                    OnlineMD5Hash = onlineMd5 ?? Entry().SourceMd5,
+                    Status = status,
+                },
+                Accuracy = 0.98,
+                MaxCombo = 500,
+                TotalScore = 980000,
+                Date = DateTimeOffset.UtcNow,
+            };
+
+            var importedWhitelisted = SticksProfileScore.Capture(makeScore(sticksRuleset, BeatmapOnlineStatus.Graveyard), 100, SticksDifficultyCalculator.CurrentVersion, 0.97f);
+            var importedRanked = SticksProfileScore.Capture(makeScore(sticksRuleset, BeatmapOnlineStatus.Ranked), 100, SticksDifficultyCalculator.CurrentVersion, 0.97f);
+            var locallyModified = SticksProfileScore.Capture(makeScore(sticksRuleset, BeatmapOnlineStatus.LocallyModified), 100, SticksDifficultyCalculator.CurrentVersion, 0.97f);
+            var mismatchedHash = SticksProfileScore.Capture(makeScore(sticksRuleset, BeatmapOnlineStatus.Ranked, new string('f', 32)), 100, SticksDifficultyCalculator.CurrentVersion, 0.97f);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(importedWhitelisted, Is.Not.Null);
+                Assert.That(importedWhitelisted!.MatchesPublishedMap, Is.True);
+                Assert.That(SticksProfilePolicy.IsEligible(importedWhitelisted, emptyWhitelist), Is.False);
+                Assert.That(SticksProfilePolicy.IsEligible(importedWhitelisted, whitelist), Is.True);
+
+                Assert.That(importedRanked, Is.Not.Null);
+                Assert.That(SticksProfilePolicy.IsEligible(importedRanked!, emptyWhitelist), Is.True);
+
+                Assert.That(locallyModified, Is.Not.Null);
+                Assert.That(locallyModified!.MatchesPublishedMap, Is.False);
+                Assert.That(SticksProfilePolicy.IsEligible(locallyModified, whitelist), Is.False);
+
+                Assert.That(mismatchedHash, Is.Not.Null);
+                Assert.That(mismatchedHash!.MatchesPublishedMap, Is.False);
+                Assert.That(SticksProfilePolicy.IsEligible(mismatchedHash, whitelist), Is.False);
+
+                Assert.That(SticksProfileScore.Capture(makeScore(new RulesetInfo { OnlineID = 1, ShortName = "taiko" }, BeatmapOnlineStatus.Ranked), 100, 1, 0.97f), Is.Null);
+                Assert.That(SticksProfileScore.Capture(makeScore(new RulesetInfo { OnlineID = -1, ShortName = "other" }, BeatmapOnlineStatus.Ranked), 100, 1, 0.97f), Is.Null);
+            });
+        }
+
+        [Test]
         public void TestInvalidValuesCannotBePersisted()
         {
             var store = new SticksProfileStore(storage);

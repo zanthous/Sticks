@@ -33,7 +33,7 @@ namespace osu.Game.Rulesets.Sticks.Profiles
             return RecalculateMissing(storage, md5 =>
             {
                 BeatmapInfo? map = beatmaps.QueryBeatmap(b => b.MD5Hash == md5);
-                if (map == null || map.BeatmapSet?.DeletePending == true || map.Ruleset.OnlineID != 0)
+                if (map == null || map.BeatmapSet?.DeletePending == true || !SticksProfilePolicy.IsSupportedBeatmapRuleset(map.Ruleset))
                     return null;
 
                 WorkingBeatmap working = beatmaps.GetWorkingBeatmap(map);

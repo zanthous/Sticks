@@ -19,6 +19,7 @@ using osu.Framework.Logging;
 using osu.Framework.Platform;
 using osu.Framework.Screens;
 using osu.Game.Beatmaps;
+using osu.Game.Database;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
 using osu.Game.Graphics.Sprites;
@@ -58,6 +59,7 @@ namespace osu.Game.Rulesets.Sticks.UI
         [Resolved] private IAPIProvider api { get; set; } = null!;
         [Resolved] private ScoreManager scores { get; set; } = null!;
         [Resolved] private BeatmapManager beatmaps { get; set; } = null!;
+        [Resolved(CanBeNull = true)] private RealmAccess? realm { get; set; }
         [Resolved] private GameHost host { get; set; } = null!;
         [Resolved(CanBeNull = true)] private INotificationOverlay? notifications { get; set; }
 
@@ -84,6 +86,7 @@ namespace osu.Game.Rulesets.Sticks.UI
         private int? selectedLeaderboardDifficultyVersion;
         private int? shownUserId;
         private int profileVersion;
+        private int showSerial;
         private int leaderboardVersion;
         private int leaderboardOffset;
         private bool leaderboardRequested;
@@ -219,6 +222,7 @@ namespace osu.Game.Rulesets.Sticks.UI
             if (topPlays.Length == 0) topPlaysSection.ShowLoading();
 
             SticksProfileScore[] local;
+            SticksProfilePlay[] localDescribed;
             SticksProfileRecalculator.Result recalc;
             try
             {
@@ -226,11 +230,19 @@ namespace osu.Game.Rulesets.Sticks.UI
                 {
                     await SticksProfileTracker.WaitForPending().ConfigureAwait(false);
                     var whitelist = createClient(storage).WhitelistedSets;
-                    var result = SticksProfileRecalculator.RecalculateMissing(storage, beatmaps, user, whitelist, lifetime.Token);
-                    var all = new SticksProfileStore(storage).Read();
+                    var store = new SticksProfileStore(storage);
+                    var all = store.Read();
+                    var result = new SticksProfileRecalculator.Result(0, 0, 0);
+                    if (SticksProfilePolicy.RecordsNeedingRecalculation(all, user, whitelist, SticksDifficultyCalculator.CurrentVersion).Length > 0)
+                    {
+                        result = SticksProfileRecalculator.RecalculateMissing(storage, beatmaps, user, whitelist, lifetime.Token);
+                        // Read again even when this call upgraded nothing: a sync may have done the upgrading
+                        // while this call waited for it, and the list read above would then be half upgraded.
+                        all = store.Read();
+                    }
                     return (SticksProfilePolicy.TopPlays(all, user, whitelist), result);
                 }).ConfigureAwait(false);
-                await show(version, local, no_shared_plays, includeShared).ConfigureAwait(false);
+                localDescribed = await show(version, local, no_shared_plays, includeShared).ConfigureAwait(false);
                 if (recalc.RecalculatedScores > 0 && includeShared)
                 {
                     Schedule(() =>
@@ -269,8 +281,7 @@ namespace osu.Game.Rulesets.Sticks.UI
             try
             {
                 bool samePlays = local.Length > 0 && merged.Select(s => s.ScoreId).SequenceEqual(local.Select(s => s.ScoreId));
-                bool sharedAddsStars = shared.Values.Any(r => r.StarRating > 0 || r.StandardStarRating > 0);
-                if (samePlays && !sharedAddsStars)
+                if (samePlays && !sharedImprovesVisiblePlays(localDescribed, shared))
                 {
                     Schedule(() =>
                     {
@@ -286,7 +297,27 @@ namespace osu.Game.Rulesets.Sticks.UI
             }
         }
 
-        private async Task show(int version, SticksProfileScore[] top, IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> shared, bool sharedPending)
+        private bool sharedImprovesVisiblePlays(SticksProfilePlay[] displayed, IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> shared)
+        {
+            SticksReplayStore? downloads = null;
+
+            foreach (var play in displayed)
+            {
+                if (!shared.TryGetValue(play.Score.ScoreId, out var remote)) continue;
+                if ((play.StarRating == null || play.IsStandardStarFallback) && remote.StarRating > 0) return true;
+                if (play.StarRating == null && remote.StandardStarRating > 0) return true;
+                if (play.Difficulty == null && (!string.IsNullOrEmpty(remote.Title) || !string.IsNullOrEmpty(remote.Difficulty))) return true;
+
+                // The same two ways describe() finds a replay for a play the leaderboard has.
+                if (!play.HasReplay
+                    && (remote.Replay?.Available == true || (downloads ??= SticksReplayStore.Downloads(storage)).Contains(play.Score.ScoreId)))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private async Task<SticksProfilePlay[]> show(int version, SticksProfileScore[] top, IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> shared, bool sharedPending)
         {
             var plays = await Task.Run(() => describe(top, shared, 0)).ConfigureAwait(false);
             var summary = SticksProfileSummary.From(top, rankFor);
@@ -294,25 +325,49 @@ namespace osu.Game.Rulesets.Sticks.UI
             Schedule(() =>
             {
                 if (disposed || version != profileVersion) return;
+                int serial = ++showSerial;
                 topPlays = top;
                 sharedPlays = shared;
                 statistics.SetSummary(summary);
                 topPlaysSection.Count = top.Length;
-                topPlaysSection.ClearItems();
-                addPlays(plays);
-                if (top.Length > 0)
-                    topPlaysSection.ClearNotice();
-                // Plays from your other computers may still arrive.
-                else if (sharedPending)
-                    topPlaysSection.ShowLoading();
-                else
+
+                if (plays.Length == 0)
                 {
-                    topPlaysSection.ShowNotice(new SticksProfileNotice(FontAwesome.Solid.Trophy, "No top plays yet",
-                        "New No Mod passes on ranked osu! beatmaps and approved sets are tracked here. Plays from before tracking began aren't included."
-                        + (sharing.State == SticksSharingState.Off ? " Turn on score sharing to include plays from your other computers." : "")));
+                    topPlaysSection.ClearItems();
+                    topPlaysSection.SetMoreAvailable(false);
+                    // Plays from your other computers may still arrive.
+                    if (sharedPending)
+                        topPlaysSection.ShowLoading();
+                    else
+                    {
+                        topPlaysSection.ShowNotice(new SticksProfileNotice(FontAwesome.Solid.Trophy, "No top plays yet",
+                            "New No Mod passes on ranked osu! beatmaps and approved sets are tracked here. Plays from before tracking began aren't included."
+                            + (sharing.State == SticksSharingState.Off ? " Turn on score sharing to include plays from your other computers." : "")));
+                    }
+                    return;
                 }
-                topPlaysSection.SetMoreAvailable(top.Length > topPlaysSection.ItemCount);
+
+                var rows = plays.Select(play => new SticksProfilePlayRow(play, () => watch(play.Score.ScoreId))).ToArray();
+                LoadComponentsAsync(rows, loaded =>
+                {
+                    if (disposed || version != profileVersion || serial != showSerial)
+                    {
+                        foreach (var row in loaded)
+                            row.Dispose();
+                        return;
+                    }
+                    topPlaysSection.ClearItems();
+                    topPlaysSection.ClearNotice();
+                    foreach (var row in loaded)
+                        topPlaysSection.AddItem(row);
+                    topPlaysSection.SetMoreAvailable(top.Length > topPlaysSection.ItemCount);
+                    // "Show more" pressed while these rows were loading counted the rows they replace. Its page
+                    // would land in the wrong place, so it is dropped, and the button is there to press again.
+                    showSerial++;
+                }, lifetime.Token);
             });
+
+            return plays;
         }
 
         private void showError(int version, Exception e)
@@ -329,6 +384,7 @@ namespace osu.Game.Rulesets.Sticks.UI
         private async void showMorePlays()
         {
             int version = profileVersion;
+            int serial = showSerial;
             var top = topPlays;
             var shared = sharedPlays;
             int start = topPlaysSection.ItemCount;
@@ -337,9 +393,20 @@ namespace osu.Game.Rulesets.Sticks.UI
                 var plays = await Task.Run(() => describe(top, shared, start)).ConfigureAwait(false);
                 Schedule(() =>
                 {
-                    if (disposed || version != profileVersion) return;
-                    addPlays(plays);
-                    topPlaysSection.SetMoreAvailable(top.Length > topPlaysSection.ItemCount);
+                    if (disposed || version != profileVersion || serial != showSerial) return;
+                    var rows = plays.Select(play => new SticksProfilePlayRow(play, () => watch(play.Score.ScoreId))).ToArray();
+                    LoadComponentsAsync(rows, loaded =>
+                    {
+                        if (disposed || version != profileVersion || serial != showSerial)
+                        {
+                            foreach (var row in loaded)
+                                row.Dispose();
+                            return;
+                        }
+                        foreach (var row in loaded)
+                            topPlaysSection.AddItem(row);
+                        topPlaysSection.SetMoreAvailable(top.Length > topPlaysSection.ItemCount);
+                    }, lifetime.Token);
                 });
             }
             catch (Exception e)
@@ -349,35 +416,51 @@ namespace osu.Game.Rulesets.Sticks.UI
             }
         }
 
+        private readonly record struct LocalPlayMetadata(
+            bool HasScoreBeatmap,
+            bool HasBeatmap,
+            string? Title,
+            string? TitleUnicode,
+            string? Artist,
+            string? ArtistUnicode,
+            string? DifficultyName,
+            double StandardStarRating,
+            BeatmapInfo? DetachedForStarCalculation);
+
         private SticksProfilePlay[] describe(IReadOnlyList<SticksProfileScore> top, IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> shared, int start)
         {
+            var slice = top.Skip(start).Take(page_size).ToArray();
+            if (slice.Length == 0) return Array.Empty<SticksProfilePlay>();
+
             var downloads = SticksReplayStore.Downloads(storage);
             var starCache = new SticksStarCache(storage);
             var cachedStars = starCache.ReadAll();
             var computedStars = new List<(int DifficultyVersion, int BeatmapId, string SourceMd5, double StarRating)>();
-            var rulesetInfo = new SticksRuleset().RulesetInfo;
+            RulesetInfo? rulesetInfo = null;
 
-            var described = top.Skip(start).Take(page_size).Select((entry, i) =>
+            LocalPlayMetadata[] metadata = lookupLocalMetadata(slice, shared, cachedStars);
+            var described = new SticksProfilePlay[slice.Length];
+
+            for (int i = 0; i < slice.Length; i++)
             {
+                SticksProfileScore entry = slice[i];
+                LocalPlayMetadata local = metadata[i];
                 Guid scoreId = entry.ScoreId;
                 int beatmapId = entry.BeatmapId;
                 shared.TryGetValue(scoreId, out var remote);
-                ScoreInfo? info = scores.Query(s => s.ID == scoreId && !s.DeletePending);
-                // A deleted score still has a known beatmap; show it rather than a bare ID.
-                BeatmapInfo? map = info?.BeatmapInfo ?? beatmaps.QueryBeatmap(b => b.OnlineID == beatmapId);
-                if (map?.BeatmapSet?.DeletePending == true) map = null;
+
                 string fallback = $"Beatmap {beatmapId}";
                 // Plays from your other computers may be on maps that aren't installed here; the leaderboard knows most titles.
-                var title = map != null ? new RomanisableString(map.Metadata.TitleUnicode, map.Metadata.Title)
+                var title = local.HasBeatmap ? new RomanisableString(local.TitleUnicode, local.Title)
                     : remote?.Title != null ? new RomanisableString(remote.Title, remote.Title) : new RomanisableString(fallback, fallback);
-                RomanisableString? artist = map != null ? new RomanisableString(map.Metadata.ArtistUnicode, map.Metadata.Artist)
+                RomanisableString? artist = local.HasBeatmap ? new RomanisableString(local.ArtistUnicode, local.Artist)
                     : remote?.Artist != null ? new RomanisableString(remote.Artist, remote.Artist) : null;
-                bool hasReplay = (info?.BeatmapInfo != null && storage.Exists($"ruleset-data/sticks/replays/{scoreId:N}.stkr"))
+                bool hasReplay = (local.HasScoreBeatmap && storage.Exists($"ruleset-data/sticks/replays/{scoreId:N}.stkr"))
                                  || (remote != null && (remote.Replay?.Available == true || downloads.Contains(scoreId)));
-                var (starRating, isStandardFallback) = resolveStarRating(entry, remote, map, cachedStars, computedStars, rulesetInfo);
-                return new SticksProfilePlay(entry, start + i, title, artist, map?.DifficultyName ?? remote?.Difficulty,
+                var (starRating, isStandardFallback) = resolveStarRating(entry, remote, local, cachedStars, computedStars, ref rulesetInfo);
+                described[i] = new SticksProfilePlay(entry, start + i, title, artist, local.DifficultyName ?? remote?.Difficulty,
                     rankFor(entry.Accuracy), hasReplay, starRating, isStandardFallback);
-            }).ToArray();
+            }
 
             if (computedStars.Count > 0)
                 starCache.SetRange(computedStars);
@@ -385,13 +468,96 @@ namespace osu.Game.Rulesets.Sticks.UI
             return described;
         }
 
+        private LocalPlayMetadata[] lookupLocalMetadata(
+            SticksProfileScore[] slice,
+            IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> shared,
+            Dictionary<string, double> cachedStars)
+        {
+            var results = new LocalPlayMetadata[slice.Length];
+            bool foundAny = false;
+
+            if (realm != null)
+            {
+                // One read transaction without detaching BeatmapSetInfo graphs for cached plays.
+                realm.Run(r =>
+                {
+                    for (int i = 0; i < slice.Length; i++)
+                    {
+                        var entry = slice[i];
+                        ScoreInfo? score = r.Find<ScoreInfo>(entry.ScoreId);
+                        BeatmapInfo? map = score != null && !score.DeletePending ? score.BeatmapInfo : null;
+                        bool hasScoreBeatmap = map != null;
+                        map ??= r.All<BeatmapInfo>().FirstOrDefault(b => b.OnlineID == entry.BeatmapId);
+                        if (map?.BeatmapSet?.DeletePending == true) map = null;
+                        results[i] = extractMetadata(entry, hasScoreBeatmap, map, shared, cachedStars, detachIfStarNeeded: true);
+                        foundAny |= results[i].HasBeatmap || hasScoreBeatmap;
+                    }
+                });
+            }
+
+            // This database knows some of the plays, so it is the game's own, and what it did not find is a map
+            // that is not installed here. Asking the managers about those again would only repeat the misses.
+            if (foundAny) return results;
+
+            // Fall back to ScoreManager/BeatmapManager when nothing was found in the resolved Realm
+            // (for example, when tests inject a ScoreManager backed by an isolated RealmAccess).
+            for (int i = 0; i < slice.Length; i++)
+            {
+                if (results[i].HasBeatmap) continue;
+
+                var entry = slice[i];
+                ScoreInfo? info = scores.Query(s => s.ID == entry.ScoreId && !s.DeletePending);
+                BeatmapInfo? map = info?.BeatmapInfo ?? beatmaps.QueryBeatmap(b => b.OnlineID == entry.BeatmapId);
+                if (map?.BeatmapSet?.DeletePending == true) map = null;
+                if (map != null || info?.BeatmapInfo != null)
+                    results[i] = extractMetadata(entry, info?.BeatmapInfo != null, map, shared, cachedStars, detachIfStarNeeded: false);
+            }
+
+            return results;
+        }
+
+        private static LocalPlayMetadata extractMetadata(
+            SticksProfileScore entry,
+            bool hasScoreBeatmap,
+            BeatmapInfo? map,
+            IReadOnlyDictionary<Guid, SticksLeaderboardClient.RemotePlay> shared,
+            Dictionary<string, double> cachedStars,
+            bool detachIfStarNeeded)
+        {
+            if (map == null)
+                return new LocalPlayMetadata(hasScoreBeatmap, false, null, null, null, null, null, 0, null);
+
+            BeatmapInfo? detached = null;
+            if (entry.DifficultyVersion == SticksDifficultyCalculator.CurrentVersion
+                && SticksProfilePolicy.IsSupportedBeatmapRuleset(map.Ruleset)
+                && string.Equals(map.MD5Hash, entry.SourceMd5, StringComparison.OrdinalIgnoreCase))
+            {
+                string key = SticksStarCache.MakeKey(entry.DifficultyVersion, entry.BeatmapId, entry.SourceMd5);
+                bool hasCached = cachedStars.TryGetValue(key, out double cached) && cached > 0;
+                bool hasRemote = shared.TryGetValue(entry.ScoreId, out var remote) && remote.StarRating is double r && double.IsFinite(r) && r > 0;
+                if (!hasCached && !hasRemote)
+                    detached = detachIfStarNeeded ? map.Detach() : map;
+            }
+
+            return new LocalPlayMetadata(
+                hasScoreBeatmap,
+                true,
+                map.Metadata.Title,
+                map.Metadata.TitleUnicode,
+                map.Metadata.Artist,
+                map.Metadata.ArtistUnicode,
+                map.DifficultyName,
+                map.Ruleset.OnlineID == 0 ? map.StarRating : 0,
+                detached);
+        }
+
         private (double? StarRating, bool IsStandardFallback) resolveStarRating(
             SticksProfileScore entry,
             SticksLeaderboardClient.RemotePlay? remote,
-            BeatmapInfo? map,
+            LocalPlayMetadata local,
             Dictionary<string, double> cachedStars,
             List<(int DifficultyVersion, int BeatmapId, string SourceMd5, double StarRating)> computedStars,
-            RulesetInfo rulesetInfo)
+            ref RulesetInfo? rulesetInfo)
         {
             string key = SticksStarCache.MakeKey(entry.DifficultyVersion, entry.BeatmapId, entry.SourceMd5);
             if (entry.DifficultyVersion > 0 && cachedStars.TryGetValue(key, out double cached) && cached > 0)
@@ -407,12 +573,11 @@ namespace osu.Game.Rulesets.Sticks.UI
                 return (remoteStars, false);
             }
 
-            if (map != null && map.Ruleset.OnlineID == 0
-                && entry.DifficultyVersion == SticksDifficultyCalculator.CurrentVersion
-                && string.Equals(map.MD5Hash, entry.SourceMd5, StringComparison.OrdinalIgnoreCase))
+            if (local.DetachedForStarCalculation is BeatmapInfo map)
             {
                 try
                 {
+                    rulesetInfo ??= new SticksRuleset().RulesetInfo;
                     WorkingBeatmap working = beatmaps.GetWorkingBeatmap(map);
                     var calculator = new SticksDifficultyCalculator(rulesetInfo, working);
                     if (calculator.Calculate(Array.Empty<Mod>(), lifetime.Token) is SticksDifficultyAttributes sticks
@@ -432,16 +597,10 @@ namespace osu.Game.Rulesets.Sticks.UI
             if (remote?.StandardStarRating is double stdRemote && double.IsFinite(stdRemote) && stdRemote > 0)
                 return (stdRemote, true);
 
-            if (map != null && double.IsFinite(map.StarRating) && map.StarRating > 0)
-                return (map.StarRating, true);
+            if (double.IsFinite(local.StandardStarRating) && local.StandardStarRating > 0)
+                return (local.StandardStarRating, true);
 
             return (null, false);
-        }
-
-        private void addPlays(IEnumerable<SticksProfilePlay> plays)
-        {
-            foreach (var play in plays)
-                topPlaysSection.AddItem(new SticksProfilePlayRow(play, () => watch(play.Score.ScoreId)));
         }
 
         private void watch(Guid id)
@@ -709,13 +868,15 @@ namespace osu.Game.Rulesets.Sticks.UI
             {
                 // Includes a play that is still being recorded.
                 await SticksProfileTracker.WaitForPending().ConfigureAwait(false);
-                await createClient(storage).Sync(user, beatmaps).ConfigureAwait(false);
-                finishAccountOperation(operation, default);
+                bool changed = await createClient(storage).SyncWithChanges(user, beatmaps).ConfigureAwait(false);
+                finishAccountOperation(operation, default, refreshUi: changed);
             }
             catch (Exception e)
             {
                 Logger.Log($"Sticks leaderboard sync failed: {e}");
-                finishAccountOperation(operation, e is InvalidOperationException ? e.Message : "Couldn't reach the leaderboard · unsent plays will retry next time", true);
+                // A sync can fail after it has saved a new approved-set list, upgraded scores or sent some plays,
+                // and the next sync would then report nothing new. So what is on screen is refreshed here too.
+                finishAccountOperation(operation, e is InvalidOperationException ? e.Message : "Couldn't reach the leaderboard · unsent plays will retry next time", isError: true);
             }
         }
 
@@ -736,12 +897,13 @@ namespace osu.Game.Rulesets.Sticks.UI
             refresh();
         }
 
-        private void finishAccountOperation(CancellationTokenSource operation, LocalisableString message, bool isError = false) => Schedule(() =>
+        private void finishAccountOperation(CancellationTokenSource operation, LocalisableString message, bool isError = false, bool refreshUi = true) => Schedule(() =>
         {
             if (disposed || operation != accountOperation) return;
             accountOperation = null;
             operation.Dispose();
             updateSharingState(message, isError);
+            if (!refreshUi) return;
             resetLeaderboard();
             // Connecting or syncing can bring in plays from your other computers.
             refresh();

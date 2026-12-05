@@ -120,6 +120,12 @@ $hasChanges = ($targets.Count -gt 0).ToString().ToLowerInvariant()
 "tachyon_asset=$tachyonAsset" | Out-File -FilePath $GitHubOutput -Encoding utf8 -Append
 "source_ref=$ReleaseTag" | Out-File -FilePath $GitHubOutput -Encoding utf8 -Append
 
+# Step outputs are not visible to later steps of the same job, so Test-ObsoleteCompatibilityBranches.ps1 reads the tags from here.
+if ($env:RUNNER_TEMP) {
+    @{ lazer_tag = $lazerRelease.tag_name; tachyon_tag = $tachyonRelease.tag_name } | ConvertTo-Json -Compress |
+        Out-File -FilePath (Join-Path $env:RUNNER_TEMP "osu-compatibility-releases.json") -Encoding utf8
+}
+
 if ($targets.Count -eq 0) {
     Write-Host "Latest release $($sticksRelease.tag_name) already contains $lazerAsset and $tachyonAsset. No compatibility build is needed."
 }

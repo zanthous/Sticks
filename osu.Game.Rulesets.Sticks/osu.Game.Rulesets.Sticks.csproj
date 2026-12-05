@@ -24,6 +24,16 @@
     <AssemblyMetadata Include="LicenseUrl" Value="https://polyformproject.org/licenses/noncommercial/1.0.0/" />
     <AssemblyMetadata Include="RequiredNotice" Value="Copyright (c) 2026 Zankai LLC." />
   </ItemGroup>
+  <!-- osu! 2026.1204.0 Tachyon changed PerformanceCalculator.CreatePerformanceAttributes to take IScoreInfo and Mod[]
+       without bumping CURRENT_RULESET_API_VERSION, so the API is detected from the official source being built against.
+       The pinned NuGet package predates the change. .github/scripts/Test-ObsoleteCompatibilityBranches.ps1 fails once
+       both channels have the new API, at which point this property and the #else branches should be removed. -->
+  <PropertyGroup Condition="'$(OsuSourceRoot)' != '' And '$(SticksRulesetApi20261204)' == '' And Exists('$(OsuSourceRoot)/osu.Game/Rulesets/Difficulty/PerformanceCalculator.cs')">
+    <SticksRulesetApi20261204>$([System.IO.File]::ReadAllText('$(OsuSourceRoot)/osu.Game/Rulesets/Difficulty/PerformanceCalculator.cs').Contains('CreatePerformanceAttributes(IScoreInfo score, Mod[] mods'))</SticksRulesetApi20261204>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SticksRulesetApi20261204)' == 'true'">
+    <DefineConstants>$(DefineConstants);STICKS_RULESET_API_2026_1204</DefineConstants>
+  </PropertyGroup>
   <ItemGroup Condition="'$(OsuSourceRoot)' == ''">
     <PackageReference Include="ppy.osu.Game" Version="$(OsuGameVersion)" />
     <PackageReference Include="ppy.osu.Game.Rulesets.Osu" Version="$(OsuGameVersion)" />

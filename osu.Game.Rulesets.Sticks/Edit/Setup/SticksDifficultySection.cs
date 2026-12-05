@@ -1,13 +1,19 @@
+#nullable enable
+
 using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Framework.Graphics;
 using osu.Framework.Localisation;
+using osu.Framework.Platform;
 using osu.Game.Beatmaps;
+using osu.Game.Database;
 using osu.Game.Graphics.UserInterfaceV2;
 using osu.Game.Localisation;
 using osu.Game.Resources.Localisation.Web;
+using osu.Game.Rulesets;
 using osu.Game.Rulesets.Sticks.Objects;
+using osu.Game.Screens.Edit;
 using osu.Game.Screens.Edit.Setup;
 
 namespace osu.Game.Rulesets.Sticks.Edit.Setup
@@ -18,6 +24,23 @@ namespace osu.Game.Rulesets.Sticks.Edit.Setup
     /// </summary>
     public partial class SticksDifficultySection : SetupSection
     {
+        [Resolved(CanBeNull = true)]
+        private Editor? editor { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private RealmAccess? realm { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private BeatmapManager? beatmapManager { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private RulesetStore? rulesetStore { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private GameHost? host { get; set; }
+
+        private SticksExternalEditRecovery? externalEditRecovery;
+
         private FormSliderBar<float> circleSizeSlider = null!;
         private FormSliderBar<float> healthDrainSlider = null!;
         private FormSliderBar<float> overallDifficultySlider = null!;
@@ -93,6 +116,19 @@ namespace osu.Game.Rulesets.Sticks.Edit.Setup
                 item.Current.ValueChanged += _ => updateValues();
 
             tickRateSlider.Current.ValueChanged += _ => updateValues();
+        }
+
+        protected override void LoadComplete()
+        {
+            base.LoadComplete();
+            externalEditRecovery = SticksExternalEditRecovery.Attach(editor, Beatmap, realm, beatmapManager, rulesetStore, host);
+        }
+
+        protected override void Dispose(bool isDisposing)
+        {
+            externalEditRecovery?.NotifyOwnerDisposed();
+            externalEditRecovery = null;
+            base.Dispose(isDisposing);
         }
 
         private void updateValues()

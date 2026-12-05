@@ -12,6 +12,7 @@ using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Extensions;
 using osu.Framework.Extensions.ObjectExtensions;
+using osu.Framework.Screens;
 using osu.Framework.Testing;
 using osu.Game.Audio;
 using osu.Game.Beatmaps;
@@ -27,10 +28,12 @@ using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring.Legacy;
 using osu.Game.Rulesets.Sticks.Beatmaps;
 using osu.Game.Rulesets.Sticks.Difficulty;
+using osu.Game.Rulesets.Sticks.Edit;
 using osu.Game.Rulesets.Sticks.Objects;
 using osu.Game.Rulesets.Sticks.Profiles;
 using osu.Game.Rulesets.UI;
 using osu.Game.Scoring;
+using osu.Game.Screens;
 using osu.Game.Screens.Edit;
 using osu.Game.Tests.Visual;
 
@@ -181,6 +184,71 @@ namespace osu.Game.Rulesets.Sticks.Tests
             });
 
             AddAssert("objects survive identity restoration", objectsAreIntact);
+        }
+
+        [Test]
+        public void TestExternalEditRecoveryRestoresAuthoredSticksDifficultiesAfterImportAsUpdate()
+        {
+            addRulesetSetupSteps();
+            addAuthoredDifficultySetupSteps();
+            addAuthorAndSaveSteps();
+
+            Guid beforeSetId = Guid.Empty;
+            DateTimeOffset beforeDateAdded = default;
+            Guid updatedSetId = Guid.Empty;
+            Guid updatedSticksId = Guid.Empty;
+            Guid updatedReferenceId = Guid.Empty;
+            string rulesetBeforeRecovery = string.Empty;
+
+            AddStep("run real BeginExternalEditing, modify file, and Finish", () =>
+            {
+                BeatmapInfo persisted = beatmaps.QueryBeatmap(info => info.ID == authored.BeatmapInfo.ID).AsNonNull();
+                BeatmapSetInfo originalSet = persisted.BeatmapSet.AsNonNull();
+                beforeSetId = originalSet.ID;
+                beforeDateAdded = Realm.Run(r => r.Find<BeatmapSetInfo>(beforeSetId).AsNonNull().DateAdded);
+
+                ExternalEditOperation<BeatmapSetInfo> op = beatmaps.BeginExternalEditing(originalSet).GetResultSafely();
+                File.WriteAllText(Path.Combine(op.MountedPath, "external-edit-note.txt"), "edited externally");
+
+                Live<BeatmapSetInfo> updated = op.Finish().GetResultSafely().AsNonNull();
+                updated.PerformRead(set =>
+                {
+                    updatedSetId = set.ID;
+                    BeatmapInfo sticksDiff = set.Beatmaps.Single(b => b.DifficultyName == authored.BeatmapInfo.DifficultyName);
+                    BeatmapInfo referenceDiff = set.Beatmaps.Single(b => b.DifficultyName == "Reference");
+                    updatedSticksId = sticksDiff.ID;
+                    updatedReferenceId = referenceDiff.ID;
+                    rulesetBeforeRecovery = sticksDiff.Ruleset.ShortName;
+                });
+            });
+
+            AddAssert("external edit replaced set and reset mode to osu", () =>
+                updatedSetId != beforeSetId && rulesetBeforeRecovery == "osu");
+
+            AddStep("run SticksExternalEditRecovery.RestoreReplacementSet", () =>
+            {
+                IReadOnlyList<WorkingBeatmap> restored = SticksExternalEditRecovery.RestoreReplacementSet(
+                    beatmaps,
+                    Realm,
+                    new SticksRuleset().RulesetInfo,
+                    beforeSetId,
+                    beforeDateAdded);
+
+                Assert.That(restored.Select(w => w.BeatmapInfo.ID), Is.EqualTo(new[] { updatedSticksId }));
+                reopened = restored.Single().GetPlayableBeatmap(new SticksRuleset().RulesetInfo);
+            });
+
+            AddAssert("authored Sticks objects survive external edit recovery", objectsAreIntact);
+            AddAssert("Sticks difficulty restored in Realm and WorkingBeatmap cache", () =>
+            {
+                BeatmapInfo restoredInfo = beatmaps.QueryBeatmap(b => b.ID == updatedSticksId).AsNonNull();
+                WorkingBeatmap cached = beatmaps.GetWorkingBeatmap(restoredInfo);
+                return restoredInfo.Ruleset.ShortName == "sticks"
+                       && restoredInfo.Ruleset.OnlineID == -1
+                       && cached.BeatmapInfo.Ruleset.ShortName == "sticks";
+            });
+            AddAssert("ordinary osu!standard difficulty remains osu!standard", () =>
+                beatmaps.QueryBeatmap(b => b.ID == updatedReferenceId).AsNonNull().Ruleset.ShortName == "osu");
         }
 
         [Test]
@@ -468,7 +536,39 @@ namespace osu.Game.Rulesets.Sticks.Tests
             ];
         }
 
-        private sealed class PersistenceRulesetStore : RulesetStore
+        internal static SticksHitObject[] CreateAuthoredObjects() => createAuthoredObjects();
+
+        internal static MemoryStream CreateReferencePackage() => createReferencePackage();
+
+        internal static bool AreAuthoredObjectsIntact(IBeatmap beatmap)
+        {
+            SticksHitObject[] objects = beatmap.HitObjects.Cast<SticksHitObject>().ToArray();
+            if (objects.Length != 3 || !objects.Select(hitObject => hitObject.StartTime).SequenceEqual(new[] { 1000d, 1750, 3500 }))
+                return false;
+
+            if (objects[0] is not SticksFlick flick
+                || flick.Side != StickSide.Left
+                || Math.Abs(flick.Angle - 45) > 0.001)
+                return false;
+
+            if (objects[1] is not SticksSlider hold
+                || !hold.IsStationary || hold.SegmentCount != 1 || hold.RepeatCount != 0
+                || hold.Side != StickSide.Right
+                || Math.Abs(hold.Angle - 225) > 0.001
+                || Math.Abs(hold.Duration - 1250) > 0.001
+                || !hold.CreatePlayableSamples().Select(sample => (sample.Name, sample.Volume))
+                        .SequenceEqual(new[] { (HitSampleInfo.HIT_NORMAL, 64), (HitSampleInfo.HIT_CLAP, 64) }))
+                return false;
+
+            return objects[2] is SticksSlider slider
+                   && slider.Side == StickSide.Left
+                   && Math.Abs(slider.Angle - 15) <= 0.001
+                   && Math.Abs(slider.Duration - 2500) <= 0.001
+                   && slider.HasCustomSegments
+                   && slider.SegmentArcAngles.SequenceEqual(new[] { 90f, -135f, 180f });
+        }
+
+        internal sealed class PersistenceRulesetStore : RulesetStore
         {
             private readonly RulesetInfo[] availableRulesets;
 
@@ -485,6 +585,188 @@ namespace osu.Game.Rulesets.Sticks.Tests
                                             .Append(sticks)
                                             .ToArray();
             }
+        }
+    }
+
+    [HeadlessTest]
+    public partial class SticksExternalEditRecoveryTest : EditorTestScene
+    {
+        [Resolved]
+        private BeatmapManager beatmaps { get; set; } = null!;
+
+        [Resolved]
+        private RulesetStore originalRulesets { get; set; } = null!;
+
+        private SticksPersistenceIntegrationTest.PersistenceRulesetStore? persistenceRulesets;
+        private WorkingBeatmap authored = null!;
+
+        protected override bool IsolateSavingFromDatabase => false;
+
+        protected override Ruleset CreateEditorRuleset() => new SticksRuleset();
+
+        protected override WorkingBeatmap CreateWorkingBeatmap(IBeatmap beatmap, osu.Game.Storyboards.Storyboard? storyboard = null) =>
+            authored;
+
+        public override void SetUpSteps()
+        {
+            AddStep("prepare database-backed authored Sticks beatmap", () =>
+            {
+                persistenceRulesets = new SticksPersistenceIntegrationTest.PersistenceRulesetStore(originalRulesets);
+                osu.Game.Beatmaps.Formats.Decoder.RegisterDependencies(persistenceRulesets);
+
+                Realm.Write(realm =>
+                {
+                    foreach (RulesetInfo ruleset in persistenceRulesets.AvailableRulesets)
+                    {
+                        if (realm.Find<RulesetInfo>(ruleset.ShortName) == null)
+                            realm.Add(ruleset.Clone());
+                    }
+                });
+
+                WorkingBeatmap reference = beatmaps.Import(new ImportTask(SticksPersistenceIntegrationTest.CreateReferencePackage(), "sticks-external-edit-ref.osz"))
+                                                   .GetResultSafely().AsNonNull()
+                                                   .PerformRead(set => beatmaps.GetWorkingBeatmap(set.Beatmaps.Single(b => b.DifficultyName == "Reference")));
+
+                authored = SticksEditorBootstrap.CreateDifficulty(
+                    beatmaps,
+                    Realm,
+                    reference,
+                    reference.BeatmapInfo.Ruleset,
+                    new SticksRuleset().RulesetInfo,
+                    retainConvertedObjects: false);
+
+                IBeatmap playable = authored.GetPlayableBeatmap(new SticksRuleset().RulesetInfo);
+                var editorBeatmap = new EditorBeatmap(playable, beatmapInfo: authored.BeatmapInfo);
+                foreach (SticksHitObject hitObject in SticksPersistenceIntegrationTest.CreateAuthoredObjects())
+                    editorBeatmap.Add(hitObject);
+
+                beatmaps.Save(editorBeatmap.BeatmapInfo, editorBeatmap.PlayableBeatmap);
+
+                BeatmapInfo persisted = beatmaps.QueryBeatmap(info => info.ID == authored.BeatmapInfo.ID).AsNonNull();
+                authored = beatmaps.GetWorkingBeatmap(persisted, refetch: true);
+            });
+
+            base.SetUpSteps();
+        }
+
+        [TearDownSteps]
+        public void RestoreDecoderRulesets()
+        {
+            AddStep("restore decoder rulesets", () =>
+            {
+                osu.Game.Beatmaps.Formats.Decoder.RegisterDependencies(originalRulesets);
+                persistenceRulesets?.Dispose();
+                persistenceRulesets = null;
+            });
+        }
+
+        [Test]
+        public void TestEditorAutomaticallyRecoversSticksRulesetAfterExternalEdit()
+        {
+            Editor? firstEditor = null;
+            EditorLoader? loader = null;
+            Guid originalSetId = Guid.Empty;
+            Guid updatedSetId = Guid.Empty;
+            Guid updatedReferenceId = Guid.Empty;
+
+            AddUntilStep("wait for Sticks composer", () =>
+            {
+                firstEditor = Editor;
+                loader = firstEditor.GetParentScreen() as EditorLoader;
+                return loader != null && firstEditor.ChildrenOfType<SticksHitObjectComposer>().Any(c => c.IsLoaded);
+            });
+
+            AddStep("perform external edit and switch difficulty like ExternalEditScreen.finish", () =>
+            {
+                BeatmapInfo persisted = beatmaps.QueryBeatmap(info => info.ID == authored.BeatmapInfo.ID).AsNonNull();
+                BeatmapSetInfo originalSet = persisted.BeatmapSet.AsNonNull();
+                originalSetId = originalSet.ID;
+
+                ExternalEditOperation<BeatmapSetInfo> op = beatmaps.BeginExternalEditing(originalSet).GetResultSafely();
+                File.WriteAllText(Path.Combine(op.MountedPath, "external-edit-note.txt"), "edited externally");
+                Live<BeatmapSetInfo> updatedSet = op.Finish().GetResultSafely().AsNonNull();
+
+                updatedSetId = updatedSet.ID;
+                updatedReferenceId = updatedSet.Value.Beatmaps.Single(b => b.DifficultyName == "Reference").ID;
+                BeatmapInfo target = updatedSet.Value.Beatmaps.Single(b => b.DifficultyName == authored.BeatmapInfo.DifficultyName);
+
+                firstEditor!.SwitchToDifficulty(target);
+            });
+
+            AddUntilStep("reopened editor stays in Sticks with composer loaded", () =>
+                loader!.GetChildScreen() is Editor reopenedEditor
+                && !ReferenceEquals(reopenedEditor, firstEditor)
+                && reopenedEditor.ReadyForUse
+                && ((IOsuScreen)loader!).Ruleset.Value.ShortName == "sticks"
+                && reopenedEditor.ChildrenOfType<SticksHitObjectComposer>().Any(c => c.IsLoaded));
+
+            AddAssert("replacement set created and authored objects intact", () =>
+            {
+                IBeatmap reopened = ((IOsuScreen)loader!).Beatmap.Value.GetPlayableBeatmap(new SticksRuleset().RulesetInfo);
+                return updatedSetId != originalSetId
+                       && SticksPersistenceIntegrationTest.AreAuthoredObjectsIntact(reopened)
+                       && beatmaps.QueryBeatmap(b => b.ID == updatedReferenceId).AsNonNull().Ruleset.ShortName == "osu";
+            });
+        }
+
+        /// <summary>
+        /// The same through osu!'s own "Edit externally" screen, left open a while as a mapper leaves it. Two things
+        /// differ from the test above. The editor sits under that screen the whole time, and a screen under another
+        /// is not alive. And osu! reimports in the background while the game goes on updating, so the watcher is
+        /// told the original set is deleted before the reimported set can be told apart (this set has an osu! ID).
+        /// </summary>
+        [Test]
+        public void TestEditorRecoversSticksRulesetThroughTheExternalEditScreen()
+        {
+            Editor? firstEditor = null;
+            EditorLoader? loader = null;
+            osu.Framework.Graphics.Containers.CompositeDrawable? externalEditScreen = null;
+            var since = new System.Diagnostics.Stopwatch();
+
+            AddUntilStep("wait for Sticks composer", () =>
+            {
+                firstEditor = Editor;
+                loader = firstEditor.GetParentScreen() as EditorLoader;
+                return loader != null && firstEditor.ChildrenOfType<SticksHitObjectComposer>().Any(c => c.IsLoaded);
+            });
+
+            AddStep("edit externally", () => firstEditor!.OnPressed(new osu.Framework.Input.Events.KeyBindingPressEvent<osu.Game.Input.Bindings.GlobalAction>(
+                InputManager.CurrentState, osu.Game.Input.Bindings.GlobalAction.EditorEditExternally)));
+
+            AddUntilStep("external edit screen ready", () =>
+            {
+                externalEditScreen = firstEditor!.GetChildScreen() as osu.Framework.Graphics.Containers.CompositeDrawable;
+                return externalEditScreen?.ChildrenOfType<osu.Game.Graphics.UserInterface.DangerousRoundedButton>().FirstOrDefault()?.Enabled.Value == true;
+            });
+
+            // Longer than the watcher's once-a-second look at the editor.
+            AddStep("start the clock", () => since.Restart());
+            AddUntilStep("the mapper takes two seconds", () => since.ElapsedMilliseconds > 2000);
+
+            AddStep("add a file to the mounted folder", () =>
+            {
+                // The screen's type is internal to osu!, so its operation is read by name.
+                var operation = (ExternalEditOperation<BeatmapSetInfo>)externalEditScreen!.GetType().GetProperty("EditOperation")!.GetValue(externalEditScreen)!;
+                File.WriteAllText(Path.Combine(operation.MountedPath, "external-edit-note.txt"), "edited externally");
+            });
+
+            AddStep("finish with the screen's button", () =>
+                externalEditScreen!.ChildrenOfType<osu.Game.Graphics.UserInterface.DangerousRoundedButton>().First().TriggerClick());
+
+            AddUntilStep("reopened editor is in Sticks with composer loaded", () =>
+                loader!.GetChildScreen() is Editor reopenedEditor
+                && !ReferenceEquals(reopenedEditor, firstEditor)
+                && reopenedEditor.ReadyForUse
+                && ((IOsuScreen)loader!).Ruleset.Value.ShortName == "sticks"
+                && reopenedEditor.ChildrenOfType<SticksHitObjectComposer>().Any(c => c.IsLoaded));
+
+            AddAssert("it is a reimported set, with the authored objects intact", () =>
+            {
+                WorkingBeatmap shown = ((IOsuScreen)loader!).Beatmap.Value;
+                return shown.BeatmapInfo.ID != authored.BeatmapInfo.ID
+                       && beatmaps.QueryBeatmap(b => b.ID == shown.BeatmapInfo.ID).AsNonNull().Ruleset.ShortName == "sticks"
+                       && SticksPersistenceIntegrationTest.AreAuthoredObjectsIntact(shown.GetPlayableBeatmap(new SticksRuleset().RulesetInfo));
+            });
         }
     }
 

@@ -38,22 +38,58 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
             ArgumentNullException.ThrowIfNull(selectedBeatmap);
             ArgumentNullException.ThrowIfNull(sticksRuleset);
 
-            if (selectedBeatmap.BeatmapInfo.Ruleset.OnlineID != 0)
-                throw new InvalidOperationException("Select the osu!standard difficulty produced by the external-edit import.");
-            if (sticksRuleset.ShortName != "sticks" || sticksRuleset.OnlineID != -1)
-                throw new InvalidOperationException("The installed Sticks ruleset does not have a valid custom-ruleset identity.");
+            if (!TryRestoreAuthoredDifficulty(beatmapManager, realmAccess, selectedBeatmap.BeatmapInfo, sticksRuleset, out WorkingBeatmap? restored, out string? failureReason))
+                throw new InvalidOperationException(failureReason ?? "Could not restore the Sticks difficulty.");
 
-            BeatmapInfo selectedInfo = beatmapManager.QueryBeatmap(info => info.ID == selectedBeatmap.BeatmapInfo.ID)
-                                       ?? throw new InvalidOperationException("The selected difficulty is not available in the local database.");
+            return restored!;
+        }
+
+        internal static bool TryRestoreAuthoredDifficulty(BeatmapManager beatmapManager, RealmAccess realmAccess, BeatmapInfo candidateBeatmap,
+                                                          RulesetInfo sticksRuleset, out WorkingBeatmap? restored, out string? failureReason)
+        {
+            restored = null;
+            failureReason = null;
+
+            if (candidateBeatmap.Ruleset.OnlineID != 0)
+            {
+                failureReason = "Select the osu!standard difficulty produced by the external-edit import.";
+                return false;
+            }
+
+            if (sticksRuleset.ShortName != "sticks" || sticksRuleset.OnlineID != -1)
+            {
+                failureReason = "The installed Sticks ruleset does not have a valid custom-ruleset identity.";
+                return false;
+            }
+
+            BeatmapInfo? selectedInfo = beatmapManager.QueryBeatmap(info => info.ID == candidateBeatmap.ID);
+            if (selectedInfo == null)
+            {
+                failureReason = "The selected difficulty is not available in the local database.";
+                return false;
+            }
+
             WorkingBeatmap fresh = beatmapManager.GetWorkingBeatmap(selectedInfo, refetch: true);
-            Ruleset rulesetInstance = sticksRuleset.CreateInstance()
-                                      ?? throw new InvalidOperationException("Creating the Sticks ruleset instance failed.");
+            Ruleset? rulesetInstance = sticksRuleset.CreateInstance();
+            if (rulesetInstance == null)
+            {
+                failureReason = "Creating the Sticks ruleset instance failed.";
+                return false;
+            }
+
             var converter = new SticksBeatmapConverter(fresh.Beatmap, rulesetInstance);
 
             if (!converter.IsAuthoredCarrier)
-                throw new InvalidOperationException("The selected difficulty contains no authored Sticks carrier data. The external editor may have removed it.");
+            {
+                failureReason = "The selected difficulty contains no authored Sticks carrier data. The external editor may have removed it.";
+                return false;
+            }
+
             if (!converter.CanConvert())
-                throw new InvalidOperationException(converter.AuthoredCarrierError ?? "The authored Sticks carrier is damaged.");
+            {
+                failureReason = converter.AuthoredCarrierError ?? "The authored Sticks carrier is damaged.";
+                return false;
+            }
 
             // Decode every object before mutating identity. This catches any marker data which
             // passed preflight but cannot produce a playable authored object.
@@ -70,14 +106,23 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
                 liveBeatmap.StarRating = -1;
             });
 
-            BeatmapInfo restoredInfo = beatmapManager.QueryBeatmap(info => info.ID == selectedInfo.ID)
-                                       ?? throw new InvalidOperationException("The restored Sticks difficulty could not be reopened.");
-            WorkingBeatmap restored = beatmapManager.GetWorkingBeatmap(restoredInfo, refetch: true);
+            BeatmapInfo? restoredInfo = beatmapManager.QueryBeatmap(info => info.ID == selectedInfo.ID);
+            if (restoredInfo == null)
+            {
+                failureReason = "The restored Sticks difficulty could not be reopened.";
+                return false;
+            }
 
-            if (restored.BeatmapInfo.Ruleset.ShortName != "sticks" || restored.BeatmapInfo.Ruleset.OnlineID != -1)
-                throw new InvalidOperationException("The Sticks difficulty identity was not persisted.");
+            WorkingBeatmap reopened = beatmapManager.GetWorkingBeatmap(restoredInfo, refetch: true);
 
-            return restored;
+            if (reopened.BeatmapInfo.Ruleset.ShortName != "sticks" || reopened.BeatmapInfo.Ruleset.OnlineID != -1)
+            {
+                failureReason = "The Sticks difficulty identity was not persisted.";
+                return false;
+            }
+
+            restored = reopened;
+            return true;
         }
 
         /// <summary>

@@ -6,6 +6,9 @@ using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Framework.Graphics;
+using osu.Framework.Platform;
+using osu.Game.Beatmaps;
+using osu.Game.Database;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Rulesets.Edit;
 using osu.Game.Rulesets.Edit.Tools;
@@ -27,6 +30,22 @@ namespace osu.Game.Rulesets.Sticks.Edit
         [Resolved]
         private EditorBeatmap editorBeatmap { get; set; } = null!;
 
+        [Resolved(CanBeNull = true)]
+        private Editor? editor { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private RealmAccess? realm { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private BeatmapManager? beatmapManager { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private RulesetStore? rulesetStore { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private GameHost? host { get; set; }
+
+        private SticksExternalEditRecovery? externalEditRecovery;
         private bool selectionSubscribed;
 
         public SticksHitObjectComposer(SticksRuleset ruleset)
@@ -54,6 +73,7 @@ namespace osu.Game.Rulesets.Sticks.Edit
         {
             base.LoadComplete();
             AddInternal(new SticksTimelineMarkerAttachment());
+            externalEditRecovery = SticksExternalEditRecovery.Attach(editor, editorBeatmap, realm, beatmapManager, rulesetStore, host);
             editorBeatmap.SelectedHitObjects.CollectionChanged += selectionChanged;
             selectionSubscribed = true;
         }
@@ -73,6 +93,8 @@ namespace osu.Game.Rulesets.Sticks.Edit
 
         protected override void Dispose(bool isDisposing)
         {
+            externalEditRecovery?.NotifyOwnerDisposed();
+            externalEditRecovery = null;
             if (selectionSubscribed)
                 editorBeatmap.SelectedHitObjects.CollectionChanged -= selectionChanged;
             base.Dispose(isDisposing);

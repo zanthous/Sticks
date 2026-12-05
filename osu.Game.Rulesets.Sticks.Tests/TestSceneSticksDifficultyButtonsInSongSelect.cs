@@ -146,6 +146,10 @@ namespace osu.Game.Rulesets.Sticks.Tests
 
                     Guid setId = set.ID;
                     set = beatmaps.QueryBeatmapSet(s => s.ID == setId).AsNonNull().PerformRead(s => s.Detach());
+
+                    // osu! keeps the copy it opened while the difficulty was still osu!sticks for as long as memory
+                    // is not reclaimed, and would hand that one to song select. Have it opened afresh.
+                    beatmaps.GetWorkingBeatmap(set.Beatmaps.Single(b => b.ID == made), true);
                 });
             }
 

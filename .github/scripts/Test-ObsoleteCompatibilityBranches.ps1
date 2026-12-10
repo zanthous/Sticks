@@ -4,7 +4,7 @@ param(
     # Resolve-OsuCompatibility.ps1 writes to RUNNER_TEMP earlier in the same job.
     [string] $LazerTag,
     [string] $TachyonTag,
-    [string] $ProjectPath = ".\osu.Game.Rulesets.Sticks"
+    [string[]] $ProjectPath = @(".\osu.Game.Rulesets.Sticks", ".\osu.Game.Rulesets.Sticks.Tests")
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +19,13 @@ $boundaries = @(
         Symbol = "STICKS_RULESET_API_2026_1204"
         UpstreamPath = "osu.Game/Rulesets/Difficulty/PerformanceCalculator.cs"
         Marker = "CreatePerformanceAttributes(IScoreInfo score, Mod[] mods"
+    }
+    @{
+        # osu! 2026.1211.0 Tachyon: BeatmapUpdater takes a LocalCachedBeatmapMetadataSource instead of a Storage.
+        # Only the tests construct a BeatmapUpdater. The ruleset API version did not change.
+        Symbol = "STICKS_RULESET_API_2026_1211"
+        UpstreamPath = "osu.Game/Beatmaps/BeatmapUpdater.cs"
+        Marker = "LocalCachedBeatmapMetadataSource localMetadataCache"
     }
 )
 
@@ -41,6 +48,7 @@ function Test-UpstreamMarker([string] $tag, [string] $path, [string] $marker) {
 }
 
 $sourceFiles = Get-ChildItem -LiteralPath $ProjectPath -Recurse -File |
+    Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' } |
     Where-Object { $_.Extension -in ".cs", ".csproj", ".props", ".targets" }
 
 $knownSymbols = @($boundaries | ForEach-Object { $_.Symbol })

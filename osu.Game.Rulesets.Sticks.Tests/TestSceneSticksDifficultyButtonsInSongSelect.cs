@@ -123,7 +123,11 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 beatmaps.Delete();
 
                 // As the game sets it up: every save has osu! rate every difficulty of the saved set again.
+#if STICKS_RULESET_API_2026_1211
+                updater ??= new CountingUpdater(new BeatmapUpdater(beatmaps, new BeatmapDifficultyCache(), API, new LocalCachedBeatmapMetadataSource(LocalStorage)));
+#else
                 updater ??= new CountingUpdater(new BeatmapUpdater(beatmaps, new BeatmapDifficultyCache(), API, LocalStorage));
+#endif
                 beatmaps.ProcessBeatmap = (processed, scope) => updater.Process(processed, scope);
             });
 

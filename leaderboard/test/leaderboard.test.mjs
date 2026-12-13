@@ -547,6 +547,8 @@ test("a terminated Worker's request lease expires, and cleanup preserves live lo
   let time = originalNow(), calls = 0;
   await env.DB.prepare("UPDATE osu_api_state SET lease_owner='terminated',lease_until=?").bind(time + 30000).run();
   await env.DB.prepare("INSERT INTO osu_lookup_locks VALUES('expired','owner',?),('active','owner',?)").bind(time - 1, time + 60000).run();
+  // A token with a full day left, so the scheduled run below has nothing to renew.
+  await env.DB.prepare("INSERT INTO service_tokens VALUES('osu','public-token',?)").bind(timestamp() + 86400).run();
   try {
     Date.now = () => time;
     globalThis.fetch = async () => { calls++; return Response.json({}); };
@@ -557,6 +559,110 @@ test("a terminated Worker's request lease expires, and cleanup preserves live lo
     await worker.scheduled({}, env);
     assert.equal(calls, 1);
     assert.deepEqual((await read(env, "SELECT key FROM osu_lookup_locks")).results, [{ key: "active" }]);
+  } finally { globalThis.fetch = originalFetch; Date.now = originalNow; }
+});
+
+test("an osu! rate limit without Retry-After pauses for one minute and does not escalate", async () => {
+  const env = await setup(), originalFetch = globalThis.fetch, originalNow = Date.now;
+  let time = originalNow(), calls = 0;
+  // After a run of failures, any further failure used to wait the full 15 minutes.
+  await env.DB.prepare("UPDATE osu_api_state SET failures=5").bind().run();
+  try {
+    Date.now = () => time;
+    globalThis.fetch = async () => { calls++; return new Response("<html>", { status: 429, headers: { "Content-Type": "text/html" } }); };
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await assert.rejects(osuRequest(env, "/oauth/token"), e => e.status === 503 && e.retryAfter === 60 && /HTTP 429/.test(e.message));
+      await assert.rejects(osuRequest({ ...env }, "/api/v2/beatmaps/1"), e => e.status === 503 && /cooling down/.test(e.message));
+      assert.equal(calls, attempt);
+      assert.deepEqual((await read(env, "SELECT failures,blocked_until FROM osu_api_state")).results, [{ failures: 5, blocked_until: time + 60000 }]);
+      time += 60000;
+    }
+  } finally { globalThis.fetch = originalFetch; Date.now = originalNow; }
+});
+
+test("the scheduled job renews the osu! token half a day before it runs out and leaves a fresh one alone", async t => {
+  const env = await setup(), originalFetch = globalThis.fetch, originalNow = Date.now;
+  t.mock.method(console, "log", () => {});
+  let time = originalNow(), calls = 0;
+  const stored = async () => (await read(env, "SELECT token,expires FROM service_tokens")).results;
+  try {
+    Date.now = () => time;
+    globalThis.fetch = async (url, options) => {
+      calls++;
+      assert.equal(url, "https://osu.ppy.sh/oauth/token");
+      assert.equal(JSON.parse(options.body).grant_type, "client_credentials");
+      return Response.json({ access_token: `renewed-${calls}`, expires_in: 86400 });
+    };
+    await worker.scheduled({}, env);
+    assert.deepEqual(await stored(), [{ token: "renewed-1", expires: timestamp() + 86400 }], "No token yet: fetch one");
+    time += 11 * 3600000;
+    await worker.scheduled({}, env);
+    assert.equal(calls, 1, "13 hours left: nothing to do");
+    time += 2 * 3600000;
+    await worker.scheduled({}, env);
+    assert.deepEqual(await stored(), [{ token: "renewed-2", expires: timestamp() + 86400 }], "11 hours left: renew");
+    time += 300000;
+    await worker.scheduled({}, env);
+    assert.equal(calls, 2);
+    assert.deepEqual((await read(env, "SELECT failures,blocked_until FROM osu_api_state")).results, [{ failures: 0, blocked_until: 0 }]);
+  } finally { globalThis.fetch = originalFetch; Date.now = originalNow; }
+});
+
+test("a refused token renewal is retried by later runs and never pauses players", async t => {
+  const env = await setup(), originalFetch = globalThis.fetch, originalNow = Date.now, logs = [];
+  t.mock.method(console, "warn", (...args) => logs.push(args));
+  t.mock.method(console, "log", () => {});
+  // One hour left: due for renewal, and still good for players' map checks.
+  await cachePublicToken(env);
+  let time = originalNow(), renewals = 0, refuse = true, retryAfter = null;
+  const shared = async () => (await read(env, "SELECT failures,blocked_until FROM osu_api_state")).results;
+  try {
+    Date.now = () => time;
+    globalThis.fetch = async url => {
+      if (url !== "https://osu.ppy.sh/oauth/token") return Response.json(mapMetadata(2));
+      renewals++;
+      if (!refuse) return Response.json({ access_token: "renewed", expires_in: 86400 });
+      return new Response("<html>", { status: 429, headers: { "Content-Type": "text/html", ...(retryAfter ? { "Retry-After": retryAfter } : {}) } });
+    };
+    await worker.scheduled({}, env);
+    assert.equal(renewals, 1);
+    assert.deepEqual(logs, [["osu_verification_failed", { operation: "token renewal", reason: "HTTP", status: 429, code: null, format: "html" }]]);
+    assert.deepEqual(await shared(), [{ failures: 0, blocked_until: 0 }]);
+    time += 1500;
+    assert.equal((await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }))).status, 200, "A new map is still checked straight away");
+    await worker.scheduled({}, env);
+    assert.equal(renewals, 1, "One attempt per run at most");
+    time += 300000; retryAfter = "1800";
+    await worker.scheduled({}, env);
+    assert.equal(renewals, 2, "The next run tries again");
+    assert.equal((await read(env, "SELECT retry_at FROM osu_lookup_locks WHERE key='public-token-renewal'")).results[0].retry_at, time + 1800000);
+    assert.deepEqual(await shared(), [{ failures: 0, blocked_until: 0 }], "osu!'s Retry-After delays the renewal, not players");
+    time += 300000; refuse = false;
+    await worker.scheduled({}, env);
+    assert.equal(renewals, 2, "Waits as long as osu! asked");
+    time += 1800000;
+    await worker.scheduled({}, env);
+    assert.equal(renewals, 3);
+    assert.deepEqual((await read(env, "SELECT token,expires FROM service_tokens")).results, [{ token: "renewed", expires: timestamp() + 86400 }]);
+    assert.equal(logs.length, 2);
+  } finally { globalThis.fetch = originalFetch; Date.now = originalNow; }
+});
+
+test("a token renewal gives way to a pause or a request in flight without sending anything", async () => {
+  const env = await setup(), originalFetch = globalThis.fetch, originalNow = Date.now;
+  const time = originalNow();
+  let calls = 0;
+  try {
+    Date.now = () => time;
+    globalThis.fetch = async () => { calls++; return Response.json({ access_token: "renewed", expires_in: 86400 }); };
+    for (const column of ["blocked_until", "lease_until"]) {
+      await env.DB.prepare(`UPDATE osu_api_state SET blocked_until=0,lease_until=0,${column}=?`).bind(time + 30000).run();
+      await env.DB.prepare("DELETE FROM osu_lookup_locks").bind().run();
+      const before = (await read(env, "SELECT * FROM osu_api_state")).results;
+      await worker.scheduled({}, env);
+      assert.equal(calls, 0, column);
+      assert.deepEqual((await read(env, "SELECT * FROM osu_api_state")).results, before, column);
+    }
   } finally { globalThis.fetch = originalFetch; Date.now = originalNow; }
 });
 

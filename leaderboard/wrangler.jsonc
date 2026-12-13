@@ -14,7 +14,8 @@
 		// Set to your HTTPS workers.dev URL. Register /auth/callback as the osu! OAuth callback.
 		"PUBLIC_ORIGIN": "https://zankai-osu.zanthous.workers.dev",
 		"OSU_CLIENT_ID": "71860",
-		// Free-plan starting budgets. Raising these is an owner decision.
+		// Sized to keep replay storage inside R2's included 10 GB a month. R2 bills by use, whatever the
+		// Workers plan, so raising these is an owner decision.
 		"REPLAY_POLICY": {
 			"retainedPerPlayer": 100,
 			"maxStoredBytes": 8589934592,

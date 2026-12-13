@@ -6,6 +6,9 @@ const lease_duration = 30000; // Longer than the fetch timeout, but recovers aft
 const lookup_cooldown = 60000;
 // Also covers a Worker terminated after acquiring a token but before publishing map metadata.
 const lookup_lease = 120000;
+// "Too many requests" from osu! is not an outage. It can go on for hours when it is aimed at the address that
+// every Worker shares, and escalating to 15 minutes after each refusal locked all players out between attempts.
+const rate_limit_pause = 60000;
 const secondsUntil = time => Math.max(1, Math.ceil((time - Date.now()) / 1000));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const oauth_errors = new Set([
@@ -72,19 +75,31 @@ export function retryAfterUntil(value, time = Date.now()) {
   return Number.isSafeInteger(until) && until > time ? until : time;
 }
 
-async function backOff(env, owner, retryAfter, message = "osu! verification unavailable; retry later") {
+async function backOff(env, owner, retryAfter, message = "osu! verification unavailable; retry later", rateLimited = false) {
   const time = Date.now();
-  const state = await stmt(env, `UPDATE osu_api_state SET
-    blocked_until=MAX(blocked_until,?,? + MIN(900000,60000 * (1 << MIN(failures,4)))),
-    failures=MIN(failures+1,5) WHERE id=1 AND lease_owner=? RETURNING blocked_until`,
+  // A rate limit pauses for a flat minute, or for as long as osu! asks, and leaves the failure count alone.
+  const state = await stmt(env, rateLimited
+    ? `UPDATE osu_api_state SET blocked_until=MAX(blocked_until,?,? + ${rate_limit_pause})
+      WHERE id=1 AND lease_owner=? RETURNING blocked_until`
+    : `UPDATE osu_api_state SET
+      blocked_until=MAX(blocked_until,?,? + MIN(900000,60000 * (1 << MIN(failures,4)))),
+      failures=MIN(failures+1,5) WHERE id=1 AND lease_owner=? RETURNING blocked_until`,
     retryAfterUntil(retryAfter, time), time, owner).first();
   return new HttpError(503, message, secondsUntil(state?.blocked_until ?? time + lookup_cooldown));
 }
 
-export async function osuRequest(env, path, options = {}) {
+// A background request is the scheduled token renewal. No player is waiting on it, so its failure goes to its
+// caller only (with osu!'s own Retry-After, if any) and never starts or lengthens the pause players share.
+export async function osuRequest(env, path, options = {}, { background = false } = {}) {
   const owner = random();
-  const operation = path === "/oauth/token" ? "token exchange" : path === "/api/v2/me" ? "account lookup" : "beatmap lookup";
+  const operation = background ? "token renewal"
+    : path === "/oauth/token" ? "token exchange" : path === "/api/v2/me" ? "account lookup" : "beatmap lookup";
   let receivedResponse = false;
+  const failure = (message, retryAfter, rateLimited) => {
+    if (!background) return backOff(env, owner, retryAfter, message, rateLimited);
+    const time = Date.now(), until = retryAfterUntil(retryAfter, time);
+    return new HttpError(503, message, until > time ? secondsUntil(until) : undefined);
+  };
   await acquire(env, owner);
   try {
     const response = await fetch(`https://osu.ppy.sh${path}`, {
@@ -103,7 +118,7 @@ export async function osuRequest(env, path, options = {}) {
       // A rejected request, such as an invalid sign-in code, is not an osu! outage. Callers can send those
       // at will, so they must not trigger the shared cooldown that every player's logins and lookups wait on.
       if (response.status === 400) throw new HttpError(400, message);
-      throw await backOff(env, owner, response.headers.get("Retry-After"), message);
+      throw await failure(message, response.headers.get("Retry-After"), response.status === 429);
     }
     const result = await response.json();
     await stmt(env, "UPDATE osu_api_state SET failures=0 WHERE id=1 AND lease_owner=?", owner).run();
@@ -113,7 +128,7 @@ export async function osuRequest(env, path, options = {}) {
     // Timeouts, network failures and malformed upstream JSON also need shared backoff.
     const reason = e?.name === "TimeoutError" || e?.name === "AbortError" ? "timeout"
       : receivedResponse && e instanceof SyntaxError ? "invalid JSON" : "request error";
-    throw await backOff(env, owner, undefined, diagnostic(operation, reason));
+    throw await failure(diagnostic(operation, reason));
   } finally {
     await stmt(env, `UPDATE osu_api_state SET lease_owner=NULL,lease_until=0,
       next_request_at=MAX(next_request_at,?) WHERE id=1 AND lease_owner=?`, Date.now() + spacing, owner).run();

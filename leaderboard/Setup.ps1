@@ -23,7 +23,7 @@ $config = $config -replace '"database_id": "[^"]*"', ('"database_id": "' + $Data
 Write-Output 'Configuration written. From the leaderboard directory, run:'
 Write-Output 'npx wrangler d1 migrations apply zankai-osu --remote'
 Write-Output 'npx wrangler r2 bucket create zankai-osu-replays'
-Write-Output 'Keep the replay bucket private (no public r2.dev URL). Enable R2 billing in Cloudflare first; Workers Paid is not required.'
+Write-Output 'Keep the replay bucket private (no public r2.dev URL). Enable R2 billing in Cloudflare first. The service is sized for the Workers Paid plan.'
 Write-Output 'npx wrangler secret put OSU_CLIENT_SECRET'
 Write-Output 'npx wrangler deploy'
 Write-Output ('Build the ruleset with -p:SticksLeaderboardUrl=' + $PublicOrigin)

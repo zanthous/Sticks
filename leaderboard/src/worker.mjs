@@ -22,18 +22,52 @@ async function body(request) {
   try { return JSON.parse(new TextDecoder().decode(joined)); } catch { fail(400, "Invalid JSON"); }
 }
 
+async function requestPublicToken(env, background = false) {
+  const token = await osuRequest(env, "/oauth/token", {
+    method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" },
+    body: JSON.stringify({ client_id: Number(env.OSU_CLIENT_ID), client_secret: env.OSU_CLIENT_SECRET, grant_type: "client_credentials", scope: "public" }),
+  }, { background });
+  if (typeof token.access_token !== "string" || !integer(token.expires_in, 61, 31536000)) fail(503, "Invalid osu! token response");
+  await stmt(env, "INSERT INTO service_tokens VALUES('osu',?,?) ON CONFLICT(key) DO UPDATE SET token=excluded.token,expires=excluded.expires", token.access_token, now() + token.expires_in).run();
+  return token;
+}
+
 async function publicToken(env) {
   return cachedLookup(env, "public-token", async () =>
     (await stmt(env, "SELECT token FROM service_tokens WHERE key='osu' AND expires>?", now() + 60).first())?.token,
-  async () => {
-    const token = await osuRequest(env, "/oauth/token", {
-      method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify({ client_id: Number(env.OSU_CLIENT_ID), client_secret: env.OSU_CLIENT_SECRET, grant_type: "client_credentials", scope: "public" }),
-    });
-    if (typeof token.access_token !== "string" || !integer(token.expires_in, 61, 31536000)) fail(503, "Invalid osu! token response");
-    await stmt(env, "INSERT INTO service_tokens VALUES('osu',?,?) ON CONFLICT(key) DO UPDATE SET token=excluded.token,expires=excluded.expires", token.access_token, now() + token.expires_in).run();
-    return token.access_token;
-  });
+  async () => (await requestPublicToken(env)).access_token);
+}
+
+// osu! tokens last a day. The scheduled job replaces one with half a day left, so a player's map check rarely
+// waits on a token exchange, and a spell of refusals from osu! gets many quiet retries before the token lapses.
+const token_renew_ahead = 12 * 3600;
+// Shorter than the five minutes between scheduled runs, so each run may try again while osu! refuses.
+const token_renew_retry = 240000;
+const token_renew_floor = 3600000;
+const token_renew_key = "public-token-renewal";
+
+async function renewPublicToken(env) {
+  if (!env.OSU_CLIENT_ID || !env.OSU_CLIENT_SECRET) return;
+  const owner = random(), time = Date.now();
+  // One statement checks the token and claims the attempt, so two runs cannot both renew.
+  // The row uses its own key, so it never holds up the lookup players wait on.
+  const claimed = await stmt(env, `INSERT INTO osu_lookup_locks(key,owner,retry_at)
+    SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM service_tokens WHERE key='osu' AND expires>?)
+    ON CONFLICT(key) DO UPDATE SET owner=excluded.owner,retry_at=excluded.retry_at
+    WHERE retry_at<=? RETURNING owner`, token_renew_key, owner, time + token_renew_retry, now() + token_renew_ahead, time).first();
+  if (!claimed) return;
+  const retryAt = until => stmt(env, "UPDATE osu_lookup_locks SET retry_at=? WHERE key=? AND owner=?", until, token_renew_key, owner).run();
+  try {
+    const token = await requestPublicToken(env, true);
+    console.log("osu_token_renewed");
+    // A token shorter than the renewal window would otherwise be replaced on every run.
+    if (token.expires_in <= token_renew_ahead) await retryAt(Date.now() + token_renew_floor);
+  } catch (e) {
+    if (!(e instanceof HttpError)) throw e;
+    // A refused request is already logged, and nothing was sent if a pause or a player's request was in the
+    // way. Wait as long as osu! asked, or until the pause ends, before the next attempt.
+    if (e.retryAfter * 1000 > token_renew_retry) await retryAt(Date.now() + e.retryAfter * 1000);
+  }
 }
 
 async function getMap(env, id, expectedMd5 = null) {
@@ -269,6 +303,8 @@ export default {
       stmt(env, "DELETE FROM limits WHERE expires<?", now()),
       stmt(env, "DELETE FROM osu_lookup_locks WHERE retry_at<?", Date.now()),
     ]);
+    // Renewal is a convenience: whatever goes wrong with it must not stop replay maintenance.
+    try { await renewPublicToken(env); } catch { console.warn("osu_token_renewal_error"); }
     await maintainReplays(env);
   },
 };

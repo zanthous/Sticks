@@ -411,17 +411,27 @@ test("same-ID score mutations during validation cannot package stale score metad
   assert.equal((await query(env, "SELECT bytes FROM replay_storage").first()).bytes, 0);
 });
 
-test("maintenance stays inside the Free plan D1 query allowance with a full owner batch", async () => {
-  const env = await setup();
-  for (let user = 50; user < 59; user++) {
+test("maintenance clears a full owner batch in one run, well inside the Workers Paid D1 query allowance", async t => {
+  const env = await setup(), originalFetch = globalThis.fetch;
+  t.mock.method(console, "log", () => {});
+  // With osu! credentials the same run also renews the service's osu! token.
+  env.OSU_CLIENT_ID = "1"; env.OSU_CLIENT_SECRET = "test-only";
+  for (let user = 50; user < 149; user++) {
     await query(env, "INSERT INTO users VALUES(?,?)", user, `Player ${user}`).run();
     await addScore(env, user, 100, { userId: user });
   }
+  assert.equal((await query(env, "SELECT count(*) AS n FROM replay_cleanup_users").first()).n, 100);
   const prepare = env.DB.prepare.bind(env.DB);
   let queries = 0;
   env.DB.prepare = sql => { queries++; return prepare(sql); };
-  await worker.scheduled({}, env);
-  assert.ok(queries <= 50, `maintenance used ${queries} queries`);
+  try {
+    globalThis.fetch = async () => Response.json({ access_token: "renewed", expires_in: 86400 });
+    await worker.scheduled({}, env);
+  } finally { globalThis.fetch = originalFetch; env.DB.prepare = prepare; }
+  assert.equal((await query(env, "SELECT count(*) AS n FROM replay_cleanup_users").first()).n, 0);
+  assert.equal((await query(env, "SELECT token FROM service_tokens").first()).token, "renewed");
+  // Counts every statement, which is more than D1 counts (a batch is one query there). The plan allows 1,000.
+  assert.ok(queries <= 500, `maintenance and renewal used ${queries} queries`);
 });
 
 test("in-place PP recalculation preserves R2 replays across difficultyVersion upgrade and mid-sync", async () => {

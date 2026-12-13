@@ -180,6 +180,8 @@ namespace osu.Game.Rulesets.Sticks.Profiles
 
         // Each accepted top play's recording is sent once. Recordings the service could never accept are not retried;
         // temporary refusals (busy, storage full, score still changing) are retried on a later sync.
+        // The service marks a temporary "conflict" refusal by naming a wait. With no wait named it keeps another play
+        // for that map, or the play is outside the ones it keeps recordings for, and asking again gets the same answer.
         private async Task<int> uploadReplays(int userId, string token, ReplayPolicy policy, IEnumerable<SticksProfileScore> plays)
         {
             var store = new SticksReplayStore(root);
@@ -204,7 +206,8 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                     continue;
                 }
 
-                switch ((int)await putReplay($"{ruleset_path}/users/{userId}/scores/{score.BeatmapId}/{score.ScoreId:N}/replay", body, token).ConfigureAwait(false))
+                var (status, retryLater) = await putReplay($"{ruleset_path}/users/{userId}/scores/{score.BeatmapId}/{score.ScoreId:N}/replay", body, token).ConfigureAwait(false);
+                switch ((int)status)
                 {
                     case 200:
                     case 201:
@@ -227,6 +230,12 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                         throw new InvalidOperationException("This account is banned from the Sticks leaderboard; local play is unaffected");
 
                     case 409:
+                        if (!retryLater)
+                        {
+                            markReplay(userId, token, rKey, score.ScoreId);
+                            state = read();
+                        }
+
                         break;
 
                     default:
@@ -239,13 +248,13 @@ namespace osu.Game.Rulesets.Sticks.Profiles
         private void markReplay(int userId, string token, string key, Guid scoreId) =>
             update(s => { if (s.UserId == userId && s.Token == token) s.Replays[key] = scoreId; });
 
-        private async Task<HttpStatusCode> putReplay(string path, byte[] body, string token)
+        private async Task<(HttpStatusCode Status, bool RetryLater)> putReplay(string path, byte[] body, string token)
         {
             using var message = new HttpRequestMessage(HttpMethod.Put, $"{origin}/{path}") { Content = new ByteArrayContent(body) };
             message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
             message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-            return response.StatusCode;
+            return (response.StatusCode, response.Headers.RetryAfter != null);
         }
 
         public async Task<RulesetSummary[]> GetRulesets()

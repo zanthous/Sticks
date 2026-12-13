@@ -275,7 +275,7 @@
       "Retention is top N eligible scores, not the N highest scores that happen to have replays; lower scores do not fill missing recording slots.",
       "Budget-full errors block new replay storage, not score submissions or downloads.",
       "R2 cleanup is retried every five minutes; retention changes deny reads immediately, with queued physical deletion. Local downloads are unaffected.",
-      "These budgets do not guarantee the account cannot exceed all free CPU/database/request/log quotas."
+      "These budgets do not guarantee the account stays inside its plan's included CPU, database, request, log and storage usage."
     ]
   }
 }

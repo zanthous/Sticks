@@ -231,6 +231,45 @@ namespace osu.Game.Rulesets.Sticks.Tests
         }
 
         [Test]
+        public async Task TestRefusedReplayIsOnlyResentWhenTheServiceNamesAWait()
+        {
+            using var storage = new TemporaryNativeStorage("sticks-replay-refused-test");
+            var handler = new FakeService { ReplaysEnabled = true, ReplayStatus = HttpStatusCode.Conflict, ReplayRetryAfterSeconds = 60 };
+            using var http = new HttpClient(handler);
+            var client = new SticksLeaderboardClient(storage, "https://sticks.example", http);
+            var store = new SticksProfileStore(storage);
+            var replays = new Replays.SticksReplayStore(storage);
+
+            await client.Connect(42, _ => { });
+            var play = SticksProfileTest.Entry(1, 140);
+            store.Append(play);
+            replays.SaveRaw(play.ScoreId, SticksReplaySharingTest.Recording(30));
+
+            // An upload or cleanup is in progress: the service names a wait, so a later sync tries again.
+            await client.Sync(42);
+            await client.Sync(42);
+            Assert.That(handler.ReplayPuts, Is.EqualTo(2));
+
+            // The service keeps another play for this map: no wait is named, and the same recording is not sent again.
+            handler.ReplayRetryAfterSeconds = null;
+            await client.Sync(42);
+            await client.Sync(42);
+            await client.Sync(42);
+            Assert.That(handler.ReplayPuts, Is.EqualTo(3));
+            Assert.That(handler.Summaries, Has.Count.EqualTo(1));
+
+            // A new best on the same map is a different play, and its recording is sent.
+            handler.ReplayStatus = HttpStatusCode.Created;
+            var better = SticksProfileTest.Entry(1, 150);
+            store.Append(better);
+            replays.SaveRaw(better.ScoreId, SticksReplaySharingTest.Recording(30));
+            await client.Sync(42);
+            await client.Sync(42);
+            Assert.That(handler.ReplayPuts, Is.EqualTo(4));
+            Assert.That(handler.Paths[^2], Does.EndWith($"/scores/1/{better.ScoreId:N}/replay"));
+        }
+
+        [Test]
         public async Task TestRulesetsDiscoveryAndNonSticksLeaderboardAndProfile()
         {
             using var storage = new TemporaryNativeStorage("sticks-multimode-test");
@@ -269,6 +308,8 @@ namespace osu.Game.Rulesets.Sticks.Tests
             public List<string> Summaries { get; } = new List<string>();
             public int ReplayPuts { get; private set; }
             public HttpStatusCode? NextSubmissionFailure { get; set; }
+            public HttpStatusCode ReplayStatus { get; set; } = HttpStatusCode.Created;
+            public int? ReplayRetryAfterSeconds { get; set; }
             public string PolicyRuleset { get; set; } = "sticks";
             public int PolicyDifficultyVersion { get; set; } = SticksDifficultyCalculator.CurrentVersion;
             public bool ReplaysEnabled { get; set; }
@@ -282,10 +323,12 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 if (request.Method == HttpMethod.Put && path.EndsWith("/replay", StringComparison.Ordinal))
                 {
                     ReplayPuts++;
-                    return new HttpResponseMessage(HttpStatusCode.Created)
+                    var replayResponse = new HttpResponseMessage(ReplayStatus)
                     {
-                        Content = new StringContent("{\"stored\":true,\"alreadyStored\":false}", Encoding.UTF8, "application/json"),
+                        Content = new StringContent(ReplayStatus == HttpStatusCode.Created ? "{\"stored\":true,\"alreadyStored\":false}" : "{\"error\":\"refused\"}", Encoding.UTF8, "application/json"),
                     };
+                    if (ReplayRetryAfterSeconds is int seconds) replayResponse.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds));
+                    return replayResponse;
                 }
                 string response = path switch
                 {

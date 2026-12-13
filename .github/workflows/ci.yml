@@ -4,7 +4,14 @@ on:
   push:
     branches:
       - "**"
+    # Text that no build or test reads. The images and the skin under Design and cursors are build inputs, so they still run this.
+    paths-ignore:
+      - "**.md"
+      - "Design/**.html"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "Design/**.html"
 
 permissions:
   contents: read

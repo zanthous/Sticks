@@ -104,10 +104,28 @@ test("Workers runtime validates, stores and downloads a five-minute replay using
   assert.deepEqual(requests, []);
   await db.prepare("INSERT INTO banned_users VALUES(42)").run();
   assert.equal((await call(uploaded.downloadPath)).status, 404);
+  // A token with a full day left: the scheduled run has nothing to renew and stays off the network.
+  await db.prepare("INSERT INTO service_tokens VALUES('osu','public-token',?)").bind(Math.floor(Date.now() / 1000) + 86400).run();
   await (await runtime.getWorker()).scheduled();
+  assert.deepEqual(requests, []);
   const bucket = await runtime.getR2Bucket("REPLAYS");
   assert.equal((await bucket.list()).objects.length, 0);
   assert.equal((await db.prepare("SELECT bytes FROM replay_storage").first()).bytes, 0);
+});
+
+test("Workers runtime scheduled run renews the osu! token once using real D1", { timeout: 15000 }, async t => {
+  const { runtime, db, requests } = await setup(t, async request => {
+    assert.equal((await request.json()).grant_type, "client_credentials");
+    return Response.json({ access_token: "renewed", expires_in: 86400 });
+  });
+  const worker = await runtime.getWorker();
+  await worker.scheduled();
+  await worker.scheduled();
+  assert.deepEqual(requests, ["https://osu.ppy.sh/oauth/token"]);
+  const token = await db.prepare("SELECT token,expires FROM service_tokens").first();
+  assert.equal(token.token, "renewed");
+  assert.ok(token.expires > Date.now() / 1000 + 86000);
+  assert.deepEqual(await db.prepare("SELECT failures,blocked_until,lease_until FROM osu_api_state").first(), { failures: 0, blocked_until: 0, lease_until: 0 });
 });
 
 test("Workers runtime concurrent uploads respect the global storage reservation", { timeout: 15000 }, async t => {

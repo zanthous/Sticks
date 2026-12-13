@@ -78,6 +78,10 @@ async function packageRecording(rule, score, compressed, rawBytes) {
   return result;
 }
 
+// Each owner takes two D1 queries (a batch counts as one). Workers Paid allows at least 1,000 a run,
+// so this leaves a wide margin; Workers Free allows 50 and cannot run a full batch.
+const cleanup_owners_per_run = 100;
+
 const existingReplay = (env, rule, userId, mapId, scoreId) => stmt(env, `SELECT * FROM replays
   WHERE ruleset=? AND user_id=? AND generation=? AND map_id=? AND score_id=?`,
   rule.id, userId, rule.generation, mapId, unhex(scoreId)).first();
@@ -215,8 +219,7 @@ export async function maintainReplays(env) {
   await stmt(env, `INSERT INTO replay_cleanup_users(ruleset,user_id)
     SELECT DISTINCT ruleset,user_id FROM replays WHERE ruleset NOT IN (SELECT key FROM json_each(?))
     ON CONFLICT(ruleset,user_id) DO UPDATE SET revision=revision+1`, JSON.stringify(env.RULESETS ?? {})).run();
-  // Ten owners per run keeps a run below Free's 50 D1 queries for the current ruleset.
-  const owners = (await stmt(env, "SELECT ruleset,user_id FROM replay_cleanup_users ORDER BY ruleset,user_id LIMIT 10").all()).results;
+  const owners = (await stmt(env, "SELECT ruleset,user_id FROM replay_cleanup_users ORDER BY ruleset,user_id LIMIT ?", cleanup_owners_per_run).all()).results;
   for (const owner of owners) {
     if (Object.hasOwn(env.RULESETS ?? {}, owner.ruleset))
       await prunePlayer(env, resolveRuleset(env, owner.ruleset), owner.user_id);

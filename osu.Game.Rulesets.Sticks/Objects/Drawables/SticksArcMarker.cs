@@ -5,6 +5,7 @@ using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Lines;
 using osu.Framework.Graphics.UserInterface;
 using osu.Framework.Utils;
+using osu.Game.Rulesets.Sticks.Configuration;
 using osu.Game.Rulesets.Sticks.Skinning;
 using osu.Game.Rulesets.Sticks.UI;
 using osuTK;
@@ -24,6 +25,8 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         private readonly SmoothPath trailingCap;
         private readonly SmoothPath centerTick;
         private readonly SticksSkinnedSprite skinCentre;
+        private SticksNoteOutline outline;
+        internal SticksNoteStyle NoteStyle { get; set; }
         private float span;
         private float radialOffset;
         private float targetRadialOffset;
@@ -90,9 +93,9 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
             AddInternal(animatedSpan ? (Drawable)animatedArc : arc);
             AddRangeInternal(new Drawable[]
             {
-                leadingCap = createCap(colour),
-                trailingCap = createCap(colour),
-                centerTick = createCap(Color4.White, cap_half_length * 0.65f),
+                leadingCap = CreateCap(colour),
+                trailingCap = CreateCap(colour),
+                centerTick = CreateCap(Color4.White, cap_half_length * 0.65f),
                 skinCentre = new SticksSkinnedSprite("sticks-note-centre")
                 {
                     Origin = Anchor.Centre,
@@ -110,11 +113,20 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
             base.Update();
 
             float nextOffset = (float)Interpolation.DampContinuously(radialOffset, targetRadialOffset, 45, Math.Abs(Time.Elapsed));
-            if (Math.Abs(nextOffset - radialOffset) < 0.001f)
-                return;
+            if (Math.Abs(nextOffset - radialOffset) >= 0.001f)
+            {
+                radialOffset = nextOffset;
+                updateGeometry();
+            }
 
-            radialOffset = nextOffset;
-            updateGeometry();
+            if (NoteStyle == SticksNoteStyle.DarkOutline)
+            {
+                if (outline == null)
+                    AddInternal(outline = new SticksNoteOutline());
+                outline.SetGeometry(SticksPlayfield.RadiusFor(side) + radialOffset, span, !skinCentre.UsesSkinTexture);
+            }
+            else
+                outline?.Hide();
         }
 
         public void SetLane(StickSide newSide, Color4 colour)
@@ -138,16 +150,16 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 
             if (animatedArc != null)
             {
-                setCircularArcRange(animatedArc, radius, stroke_radius, -span / 2, span);
+                SetCircularArcRange(animatedArc, radius, stroke_radius, -span / 2, span);
             }
             else
             {
                 arc.PathRadius = stroke_radius;
                 arc.Vertices = arcVertices(radius, span);
             }
-            positionCap(leadingCap, radius, -span / 2);
-            positionCap(trailingCap, radius, span / 2);
-            positionCap(centerTick, radius, 0);
+            PositionCap(leadingCap, radius, -span / 2);
+            PositionCap(trailingCap, radius, span / 2);
+            PositionCap(centerTick, radius, 0);
             skinCentre.Position = SticksPlayfield.PointAt(0, radius);
             skinCentre.Size = SkinCentreSizeAt(radius, span);
         }
@@ -198,7 +210,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
             };
         }
 
-        private static void setCircularArcRange(CircularProgress drawable, float radius, float halfThickness, float startAngle, float length)
+        internal static void SetCircularArcRange(CircularProgress drawable, float radius, float halfThickness, float startAngle, float length)
         {
             float outerRadius = radius + halfThickness;
             drawable.Size = new Vector2(outerRadius * 2);
@@ -221,7 +233,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
             return vertices;
         }
 
-        private static SmoothPath createCap(Color4 colour, float halfLength = cap_half_length, float pathRadius = stroke_radius) => new SmoothPath
+        internal static SmoothPath CreateCap(Color4 colour, float halfLength = cap_half_length, float pathRadius = stroke_radius) => new SmoothPath
         {
             Anchor = Anchor.TopLeft,
             Origin = Anchor.Centre,
@@ -236,7 +248,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
             },
         };
 
-        private static void positionCap(SmoothPath cap, float radius, float angle)
+        internal static void PositionCap(SmoothPath cap, float radius, float angle)
         {
             cap.Position = SticksPlayfield.PointAt(angle, radius);
             cap.Rotation = angle;

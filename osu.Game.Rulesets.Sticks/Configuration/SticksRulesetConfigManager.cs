@@ -1,6 +1,6 @@
 using System;
+using System.ComponentModel;
 using osu.Framework.Allocation;
-using osu.Framework.Bindables;
 using osu.Framework.Graphics;
 using osu.Framework.Configuration.Tracking;
 using osu.Framework.Extensions;
@@ -14,17 +14,9 @@ namespace osu.Game.Rulesets.Sticks.Configuration
 {
     public class SticksRulesetConfigManager : RulesetConfigManager<SticksRulesetSetting>
     {
-        internal static bool DisableBeatmapHitsoundsForConversion { get; private set; }
-
-        // Kept in a field: the setting holds its copies weakly, so a copy held nowhere else is collected
-        // and changes made in the settings then stop reaching conversion until the game restarts.
-        private readonly Bindable<bool> disableBeatmapHitsounds;
-
         public SticksRulesetConfigManager(SettingsStore settings, RulesetInfo ruleset)
             : base(settings, ruleset)
         {
-            disableBeatmapHitsounds = GetBindable<bool>(SticksRulesetSetting.DisableBeatmapHitsounds);
-            disableBeatmapHitsounds.BindValueChanged(value => DisableBeatmapHitsoundsForConversion = value.NewValue, true);
             MigrateLegacySettings();
         }
 
@@ -32,18 +24,31 @@ namespace osu.Game.Rulesets.Sticks.Configuration
         /// The radius "Hide centered cursors" always hid cursors within, before the radius could be chosen.
         /// </summary>
         public const float LEGACY_CURSOR_HIDE_RADIUS = 0.2f;
+        internal const SticksClickNoteStyle DEFAULT_CLICK_NOTE_STYLE = SticksClickNoteStyle.OpenArc;
 
         /// <summary>
-        /// Carries "Hide centered cursors", which was on or off, over to the radius that replaced it: on becomes the
-        /// radius it always used. The old setting is then cleared, so this happens once.
+        /// Preserve the behaviour of the old switches once, then allow independent edits.
         /// </summary>
         internal void MigrateLegacySettings()
         {
-            if (!Get<bool>(SticksRulesetSetting.HideInactiveCursors))
-                return;
+            if (Get<bool>(SticksRulesetSetting.HideInactiveCursors))
+            {
+                SetValue(SticksRulesetSetting.CursorHideRadius, LEGACY_CURSOR_HIDE_RADIUS);
+                SetValue(SticksRulesetSetting.HideInactiveCursors, false);
+            }
 
-            SetValue(SticksRulesetSetting.CursorHideRadius, LEGACY_CURSOR_HIDE_RADIUS);
-            SetValue(SticksRulesetSetting.HideInactiveCursors, false);
+            if (Get<bool>(SticksRulesetSetting.DisableBeatmapHitsounds))
+            {
+                SetValue(SticksRulesetSetting.IgnoreBeatmapHitsounds, SticksBeatmapScope.Both);
+                SetValue(SticksRulesetSetting.IgnoreBeatmapHitsoundVolume, SticksBeatmapScope.Both);
+                SetValue(SticksRulesetSetting.DisableBeatmapHitsounds, false);
+            }
+        }
+
+        internal bool AppliesTo(SticksRulesetSetting setting, bool converted)
+        {
+            var scope = Get<SticksBeatmapScope>(setting);
+            return scope == SticksBeatmapScope.Both || scope == (converted ? SticksBeatmapScope.Converted : SticksBeatmapScope.Native);
         }
 
         private readonly object flickThresholdLockSync = new object();
@@ -103,16 +108,41 @@ namespace osu.Game.Rulesets.Sticks.Configuration
             SetDefault(SticksRulesetSetting.Perspective, 0f, 0f, 1f, 0.01f);
             SetDefault(SticksRulesetSetting.SliderTrackingSparks, true);
             SetDefault(SticksRulesetSetting.SliderHeadFollowsPath, false);
+            SetDefault(SticksRulesetSetting.StickNoteStyle, SticksNoteStyle.Standard);
+            SetDefault(SticksRulesetSetting.ClickNoteStyle, DEFAULT_CLICK_NOTE_STYLE);
+            SetDefault(SticksRulesetSetting.ClickColourMode, SticksClickColourMode.Lighter);
+            SetDefault(SticksRulesetSetting.LeftClickColour, (Colour4)SticksClickPalette.Lighten(SticksPlayfield.LEFT_COLOUR));
+            SetDefault(SticksRulesetSetting.RightClickColour, (Colour4)SticksClickPalette.Lighten(SticksPlayfield.RIGHT_COLOUR));
+            SetDefault(SticksRulesetSetting.BothClickColour, (Colour4)SticksClickPalette.Lighten(SticksPlayfield.OVERLAP_COLOUR));
+            SetDefault(SticksRulesetSetting.ClearClickOverlaps, false);
+            foreach (var style in Enum.GetValues<SticksClickNoteStyle>())
+                SetDefault(HoldDisplaySetting(style), SticksClickHoldDisplay.BodyOnly);
+            SetDefault(SticksRulesetSetting.ClickL1, true);
+            SetDefault(SticksRulesetSetting.ClickL2, true);
+            SetDefault(SticksRulesetSetting.ClickL3, true);
+            SetDefault(SticksRulesetSetting.ClickR1, true);
+            SetDefault(SticksRulesetSetting.ClickR2, true);
+            SetDefault(SticksRulesetSetting.ClickR3, true);
             SetDefault(SticksRulesetSetting.HitEffects, SticksHitEffectMode.Perfect);
             SetDefault(SticksRulesetSetting.ShowCursorTrails, false);
             SetDefault(SticksRulesetSetting.UseSkinColours, true);
             SetDefault(SticksRulesetSetting.DisableBeatmapHitsounds, false);
+            SetDefault(SticksRulesetSetting.IgnoreBeatmapHitsounds, SticksBeatmapScope.Off);
+            SetDefault(SticksRulesetSetting.IgnoreBeatmapHitsoundVolume, SticksBeatmapScope.Off);
             SetDefault(SticksRulesetSetting.SaveReplays, true);
             SetDefault(SticksRulesetSetting.LeftStickColour, (Colour4)SticksPlayfield.LEFT_COLOUR);
             SetDefault(SticksRulesetSetting.RightStickColour, (Colour4)SticksPlayfield.RIGHT_COLOUR);
             SetDefault(SticksRulesetSetting.OverlapColour, (Colour4)SticksPlayfield.OVERLAP_COLOUR);
             SetDefault(SticksRulesetSetting.OsuJoystickDeadzone, SticksRawStickInput.NOTHING_REMEMBERED);
         }
+
+        internal static SticksRulesetSetting HoldDisplaySetting(SticksClickNoteStyle style) => style switch
+        {
+            SticksClickNoteStyle.OriginalHalo => SticksRulesetSetting.OriginalHoldDisplay,
+            SticksClickNoteStyle.OpenArc => SticksRulesetSetting.OpenArcHoldDisplay,
+            SticksClickNoteStyle.DottedArc => SticksRulesetSetting.DottedArcHoldDisplay,
+            _ => SticksRulesetSetting.WeightedHoldDisplay,
+        };
 
         public override TrackedSettings CreateTrackedSettings() => new TrackedSettings
         {
@@ -156,15 +186,25 @@ namespace osu.Game.Rulesets.Sticks.Configuration
                 name: "Sticks cursor trails",
                 value: enabled ? "enabled" : "disabled"
             )),
+            new TrackedSetting<SticksClickNoteStyle>(SticksRulesetSetting.ClickNoteStyle, style => new SettingDescription(
+                rawValue: style,
+                name: "Sticks click note style",
+                value: style.GetDescription()
+            )),
             new TrackedSetting<SticksHitEffectMode>(SticksRulesetSetting.HitEffects, mode => new SettingDescription(
                 rawValue: mode,
                 name: "Sticks hit effects",
                 value: mode.GetDescription()
             )),
-            new TrackedSetting<bool>(SticksRulesetSetting.DisableBeatmapHitsounds, disabled => new SettingDescription(
-                rawValue: disabled,
-                name: "Sticks disable beatmap hitsounds",
-                value: disabled ? "enabled" : "disabled"
+            new TrackedSetting<SticksBeatmapScope>(SticksRulesetSetting.IgnoreBeatmapHitsounds, scope => new SettingDescription(
+                rawValue: scope,
+                name: "Sticks ignore beatmap hitsounds",
+                value: scope.GetDescription()
+            )),
+            new TrackedSetting<SticksBeatmapScope>(SticksRulesetSetting.IgnoreBeatmapHitsoundVolume, scope => new SettingDescription(
+                rawValue: scope,
+                name: "Sticks ignore beatmap hitsound volume",
+                value: scope.GetDescription()
             )),
             new TrackedSetting<Colour4>(SticksRulesetSetting.LeftStickColour, colour => new SettingDescription(
                 rawValue: colour,
@@ -196,6 +236,7 @@ namespace osu.Game.Rulesets.Sticks.Configuration
 
         SliderTrackingSparks,
         ShowCursorTrails,
+        // Legacy switch retained for migration from the combined preference.
         DisableBeatmapHitsounds,
         SaveReplays,
         LeftStickColour,
@@ -217,6 +258,79 @@ namespace osu.Game.Rulesets.Sticks.Configuration
         /// <see cref="SticksRawStickInput"/> has it switched off so that it can be put back.
         /// </summary>
         OsuJoystickDeadzone,
+        IgnoreBeatmapHitsounds,
+        IgnoreBeatmapHitsoundVolume,
+        ClickNoteStyle,
+        ClickL1,
+        ClickL2,
+        ClickL3,
+        ClickR1,
+        ClickR2,
+        ClickR3,
+        WeightedHoldDisplay,
+        OriginalHoldDisplay,
+        OpenArcHoldDisplay,
+        DottedArcHoldDisplay,
+        ClearClickOverlaps,
+        StickNoteStyle,
+        ClickColourMode,
+        LeftClickColour,
+        RightClickColour,
+        BothClickColour,
+    }
+
+    public enum SticksNoteStyle
+    {
+        Standard,
+
+        [Description("Dark outline")]
+        DarkOutline,
+    }
+
+    public enum SticksClickColourMode
+    {
+        [Description("Lighter stick colours")]
+        Lighter,
+
+        [Description("Match stick colours")]
+        Match,
+
+        Custom,
+    }
+
+    public enum SticksClickHoldDisplay
+    {
+        [Description("Body only")]
+        BodyOnly,
+
+        [Description("Body and tail")]
+        BodyAndTail,
+
+        [Description("Tail only")]
+        TailOnly,
+    }
+
+    public enum SticksClickNoteStyle
+    {
+        [Description("Open arc")]
+        OpenArc,
+
+        [Description("Weighted halo")]
+        WeightedHalo,
+
+        [Description("Original halo")]
+        OriginalHalo,
+
+        [Description("Dotted arc")]
+        DottedArc,
+    }
+
+    public enum SticksBeatmapScope
+    {
+        Off,
+        Converted,
+        Native,
+        Both,
     }
 
     public enum SticksHitEffectMode

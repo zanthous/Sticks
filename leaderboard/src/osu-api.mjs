@@ -88,12 +88,26 @@ async function backOff(env, owner, retryAfter, message = "osu! verification unav
   return new HttpError(503, message, secondsUntil(state?.blocked_until ?? time + lookup_cooldown));
 }
 
-// A background request is the scheduled token renewal. No player is waiting on it, so its failure goes to its
-// caller only (with osu!'s own Retry-After, if any) and never starts or lengthens the pause players share.
+// A plain fetch to osu! leaves from one address shared by every Cloudflare Worker, and osu! refuses that address for
+// hours at a time. The OSU_EGRESS binding sends the request out through Cloudflare Gateway, which uses other addresses.
+// Only a failure to connect falls back to a plain fetch. An answer from osu!, including a refusal, is final.
+async function send(env, url, options) {
+  if (!env.OSU_EGRESS) return fetch(url, options);
+  try { return await env.OSU_EGRESS.fetch(url, options); }
+  catch (e) {
+    if (options.signal.aborted) throw e;
+    console.warn("osu_egress_unavailable");
+    return fetch(url, options);
+  }
+}
+
+// Background requests come from the scheduled job: renewing the token and checking maps for waiting scores. No
+// player is waiting on them, so a failure goes to the caller only (with osu!'s own Retry-After, if any) and never
+// starts or lengthens the pause players share.
 export async function osuRequest(env, path, options = {}, { background = false } = {}) {
   const owner = random();
-  const operation = background ? "token renewal"
-    : path === "/oauth/token" ? "token exchange" : path === "/api/v2/me" ? "account lookup" : "beatmap lookup";
+  const operation = path === "/oauth/token" ? (background ? "token renewal" : "token exchange")
+    : path === "/api/v2/me" ? "account lookup" : background ? "waiting beatmap lookup" : "beatmap lookup";
   let receivedResponse = false;
   const failure = (message, retryAfter, rateLimited) => {
     if (!background) return backOff(env, owner, retryAfter, message, rateLimited);
@@ -102,7 +116,7 @@ export async function osuRequest(env, path, options = {}, { background = false }
   };
   await acquire(env, owner);
   try {
-    const response = await fetch(`https://osu.ppy.sh${path}`, {
+    const response = await send(env, `https://osu.ppy.sh${path}`, {
       // Workers rejects redirect:"error" before sending anything. Manual returns 3xx
       // to the failure path below, without forwarding credentials to another URL.
       ...options, redirect: "manual", signal: AbortSignal.timeout(10000),

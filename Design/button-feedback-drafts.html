@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Button feedback · osu!sticks</title>
+<style>
+    :root {
+        color-scheme: dark;
+        --left: #339eff;
+        --right: #ff4066;
+        --both: #c05cff;
+        --ink: #f6f7ff;
+        --soft: #b7bdcd;
+        --muted: #8d95ab;
+        --rule: #303546;
+        --panel: #171b26;
+        --accent: #e4c3ff;
+        background: #0e1017;
+        color: var(--ink);
+        font: 15px/1.42 "Segoe UI", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0 auto; max-width: 1130px; padding: clamp(12px, 2.5vw, 30px); }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 19px; font-weight: 540; letter-spacing: -.03em; }
+    h2 { font-size: 23px; line-height: 1.15; font-weight: 630; letter-spacing: -.025em; }
+    button, select, input { color: inherit; font: inherit; cursor: pointer; margin: 0; }
+    button { background: transparent; border: none; text-align: inherit; }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    header, .brand, .row, .title, .controls, .lamp, .option, .binding, .toggle {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+    header, .row, .title, .controls { justify-content: space-between; }
+    header { margin: 0 0 21px; flex-wrap: wrap; }
+    .brand strong { font-size: 22px; letter-spacing: -.055em; }
+    .brand h1 { padding-left: 14px; border-left: 1px solid var(--rule); color: var(--soft); }
+    .logo {
+        width: 30px; height: 30px; border-radius: 50%; border: 4px solid transparent;
+        border-left-color: var(--left); border-right-color: var(--right);
+        display: grid; place-content: center;
+    }
+    .logo::before { content: ""; width: 11px; height: 11px; background: var(--ink); border-radius: 50%; }
+    .binding { gap: 8px; font-size: 13px; color: var(--soft); }
+    .binding svg { color: var(--muted); }
+    .binding.online svg { color: #7bdebd; }
+    main { display: grid; grid-template-columns: minmax(0, 1.48fr) minmax(330px, 1fr); gap: 18px; align-items: start; }
+    .stage, .settings, .option { border-radius: 18px; background: var(--panel); }
+    .stage { overflow: hidden; }
+    .field { background: radial-gradient(ellipse at 50% 48%, #242b3b, #141824 66%, #141721); }
+    .title { padding: 21px 23px 0; }
+    .lamp { gap: 8px; font-size: 14px; font-weight: 550; color: var(--soft); }
+    .lamp::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--signal, #5d6376); }
+    canvas { display: block; aspect-ratio: 1; height: auto; }
+    #scene { width: min(100%, 576px); margin: 0 auto; }
+    .play { padding: 16px 20px 18px; border-top: 1px solid var(--rule); }
+    .pads { display: grid; grid-template-columns: 1fr .76fr 1fr; gap: 10px; }
+    .pads button {
+        --glow: var(--both);
+        display: flex; justify-content: center; align-items: center; gap: 11px;
+        border-radius: 12px; min-height: 60px; background: color-mix(in srgb, var(--glow) 11%, #151720);
+        border: 1px solid color-mix(in srgb, var(--glow) 46%, var(--rule));
+        touch-action: none; user-select: none; -webkit-user-select: none;
+        font-weight: 590; font-size: 16px;
+    }
+    .pads [data-mask="1"] { --glow: var(--left); }
+    .pads [data-mask="2"] { --glow: var(--right); }
+    kbd { font-weight: 650; font-family: inherit; font-size: 14px; border-radius: 6px; padding: 3px 8px; background: #0e101798; }
+    .pads button:hover { border-color: var(--glow); }
+    .pads button[aria-pressed=true] {
+        background: color-mix(in srgb, var(--glow) 68%, #161a26);
+        border-color: color-mix(in srgb, var(--glow) 65%, white);
+        box-shadow: 0 0 20px color-mix(in srgb, var(--glow) 19%, transparent);
+    }
+    .pads button[aria-pressed=true] kbd { background: #0004; }
+    .hint { margin-top: 12px; color: var(--soft); text-align: center; font-size: 13px; }
+    .options { display: grid; gap: 9px; }
+    .option {
+        width: 100%; padding: 5px 17px 5px 5px; gap: 10px;
+        border: 1px solid transparent; text-align: left;
+    }
+    .option:hover { background: #222635; }
+    .option[aria-pressed=true] { border-color: #a987d5; background: #242235; }
+    .option canvas { width: clamp(85px, 9.4vw, 114px); flex-shrink: 0; }
+    .option strong { display: block; font-size: 16px; font-weight: 610; letter-spacing: -.015em; }
+    .option small { display: block; margin-top: 4px; color: var(--soft); font-size: 13px; line-height: 1.4; }
+    .option::after { content: ""; border: 1.5px solid #61667a; width: 14px; height: 14px; border-radius: 50%; flex: none; margin-left: auto; }
+    .option[aria-pressed=true]::after { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px #242235; }
+    .settings { margin-bottom: 13px; padding: 16px 18px; font-size: 14px; }
+    .controls { flex-wrap: wrap; gap: 10px; }
+    .toggle { font-weight: 550; gap: 9px; cursor: pointer; min-height: 36px; }
+    input { accent-color: var(--accent); }
+    input[type=checkbox] { width: 18px; height: 18px; }
+    select { min-height: 37px; padding: 5px 8px; border: 1px solid #41465a; border-radius: 8px; background: #242839; }
+    .row { margin-top: 12px; color: var(--soft); }
+    .row input { flex: 1; min-width: 45px; height: 24px; }
+    output { color: var(--ink); font-variant-numeric: tabular-nums; min-width: 53px; text-align: right; }
+    footer { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; font-size: 13px; color: var(--muted); margin: 16px 4px 0; }
+    a { color: var(--accent); text-underline-offset: 3px; }
+    @media (max-width: 820px) {
+        main { gap: 12px; grid-template-columns: minmax(0, 1.35fr) minmax(275px, 1fr); }
+        .option { padding: 5px 10px 5px 2px; gap: 6px; }
+        .option small { font-size: 12px; }
+        .option strong { font-size: 15px; }
+        .option canvas { width: 74px; }
+        .play, .settings { padding: 12px; }
+        .pads { gap: 6px; }
+        .pads button { gap: 7px; min-height: 52px; font-size: 14px; }
+        .title { padding: 16px 15px 0; }
+        h2 { font-size: 20px; }
+        .settings { font-size: 13px; }
+    }
+    @media (max-width: 680px) {
+        main { display: flex; flex-direction: column; align-items: stretch; }
+        .stage { display: contents; }
+        .field { order: 1; border-radius: 15px; }
+        #scene { max-width: 410px; }
+        aside { display: contents; }
+        .settings { order: 0; margin: 0; }
+        .options { order: 2; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; }
+        .play { order: 3; position: sticky; bottom: 0; border-radius: 14px 14px 0 0; background: #191d2a; box-shadow: 0 -4px 18px #06081533; }
+        .option { padding: 6px; flex-direction: column; gap: 0; text-align: center; border-radius: 12px; }
+        .option::after { display: none; }
+        .option canvas { width: 82px; }
+        .option small { margin: 2px auto 4px; max-width: 180px; }
+        .option[aria-pressed=true] strong::before { content: "✓ "; color: var(--accent); }
+        header { margin: 4px 0 13px; gap: 6px; }
+        .brand { gap: 8px; }
+        .brand h1 { font-size: 17px; padding-left: 9px; }
+        .brand strong { font-size: 19px; }
+        .logo { width: 25px; height: 25px; }
+        .binding:not(.online) { display: none; }
+        .row { margin-top: 6px; }
+        .hint { margin-top: 8px; font-size: 12px; }
+        .pads button { padding: 4px; }
+    }
+</style>
+</head>
+<body>
+<header>
+    <div class="brand"><span class="logo" aria-hidden="true"></span><strong>osu!sticks</strong><h1>Button feedback</h1></div>
+    <div class="binding">
+        <svg width="24" height="20" viewBox="0 0 24 20" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true">
+            <path d="M2 12 Q3 3 7 3 H17 Q21 3 22 12 Q23 20 17 15 L15 13 H9 L7 15 Q1 20 2 12Z" />
+            <path d="M5 8 H10 M7.5 5.5 V10.5 M15 9 H16.5 M17 7 H18.5" />
+        </svg>
+        <span id="device">L1–L3 / R1–R3 or keyboard</span>
+    </div>
+</header>
+<main>
+    <section class="stage" aria-label="Live preview">
+        <div class="field">
+            <div class="title">
+                <h2 id="name">Rim light</h2>
+                <div class="lamp" id="state" aria-live="polite">Ready</div>
+            </div>
+            <canvas id="scene" width="640" height="640" aria-label="Circular playfield showing the selected response to a button press"></canvas>
+        </div>
+        <div class="play">
+            <div class="pads" role="group" aria-label="Hold to light up">
+                <button data-mask="1" type="button" aria-pressed="false" aria-keyshortcuts="F"><kbd>F</kbd> Left</button>
+                <button data-mask="3" type="button" aria-pressed="false">Both</button>
+                <button data-mask="2" type="button" aria-pressed="false" aria-keyshortcuts="J">Right <kbd>J</kbd></button>
+            </div>
+            <p class="hint">Tap or hold to take over the demo. The lights follow your input, even between notes.</p>
+        </div>
+    </section>
+    <aside>
+        <div class="settings">
+            <div class="controls">
+                <label class="toggle"><input type="checkbox" id="auto" checked>Auto demo</label>
+                <select aria-label="Note pattern" id="pattern">
+                    <option value="mixed">Mixed notes</option>
+                    <option value="fast">Fast pattern</option>
+                    <option value="still">At the ring</option>
+                    <option value="empty">Empty ring</option>
+                </select>
+            </div>
+            <label class="row">Release <input type="range" id="release" min="50" max="350" step="10" value="150"><output id="duration" for="release">150 ms</output></label>
+        </div>
+        <div class="options" role="group" aria-label="Feedback designs">
+            <button class="option" data-style="rim" type="button" aria-pressed="true">
+                <canvas aria-hidden="true" width="128" height="128"></canvas>
+                <span><strong>Rim light</strong><small>A tapered arc lights up just outside the timing ring.</small></span>
+            </button>
+            <button class="option" data-style="glow" type="button" aria-pressed="false">
+                <canvas aria-hidden="true" width="128" height="128"></canvas>
+                <span><strong>Inner glow</strong><small>Light spills inward behind the notes on the pressed side.</small></span>
+            </button>
+            <button class="option" data-style="ticks" type="button" aria-pressed="false">
+                <canvas aria-hidden="true" width="128" height="128"></canvas>
+                <span><strong>Edge ticks</strong><small>Five short marks fan out at the edge. The middle one stays bright.</small></span>
+            </button>
+            <button class="option" data-style="hub" type="button" aria-pressed="false">
+                <canvas aria-hidden="true" width="128" height="128"></canvas>
+                <span><strong>Centre pulse</strong><small>Small arcs hug the centre, leaving the entire timing ring clear.</small></span>
+            </button>
+        </div>
+    </aside>
+</main>
+<footer>
+    <span>Blue for left · Red for right · Purple for both</span>
+    <a href="click-note-drafts.html">Compare click notes →</a>
+</footer>
+<script>
+(() => {
+    "use strict";
+    const byId = id => document.getElementById(id);
+    const scene = byId("scene"), auto = byId("auto"), pattern = byId("pattern"), release = byId("release");
+    const options = [...document.querySelectorAll(".option")], pads = [...document.querySelectorAll(".pads button")];
+    const colours = ["", ...["left", "right", "both"].map(k => getComputedStyle(document.documentElement).getPropertyValue("--" + k).trim())];
+    const hands = [1, 2];
+    const rad = Math.PI / 180, guide = 230;
+    const clamp = n => Math.max(0, Math.min(1, n));
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let style = "rim";
+    let now = performance.now(), start = now, mask = 0, gamepadMask = 0;
+    const held = new Map();
+    const lights = hands.map(hand => ({ hand, down: -Infinity, up: -Infinity, tint: colours[hand], level: 0, flash: 0 }));
+
+    if (reduced) {
+        auto.checked = false;
+        pattern.value = "still";
+    }
+
+    // Demo entries are [beat, button mask, hold in beats, stick angle, stick hand].
+    // A zero button mask is a stick note on its own.
+    const beats = [
+        [0, 1, .65, 213, 2], [1, 2, .5, 20, 1], [2, 3, 1.25, 163, 1], [3, 0, 0, 327, 2],
+        [4, 1, .28, 146, 1], [4.5, 2, .26, 244, 1], [5, 1, .68, 60, 2], [6, 3, 1.4, 342, 2], [7, 0, 0, 207, 1]
+    ];
+    function tempo() { return pattern.value === "fast" ? 310 : 570; }
+    function beat() { return ((now - start) / tempo() + .12) % 8; }
+    function demoMask() {
+        const time = beat();
+        for (const [at, hand, length] of beats) if (time >= at && time < at + length) return hand;
+        return 0;
+    }
+
+    function setMask(next) {
+        if (mask === next) return;
+        for (const light of lights) {
+            if (next & light.hand) {
+                if (!(mask & light.hand)) light.down = now;
+                light.tint = colours[next];
+            } else if (mask & light.hand) {
+                light.up = now;
+            }
+        }
+        mask = next;
+        for (const pad of pads) {
+            const hand = Number(pad.dataset.mask);
+            pad.setAttribute("aria-pressed", String((hand & mask) === hand));
+        }
+        byId("state").textContent = ["Ready", "Left", "Right", "Both"][mask];
+        byId("state").style.setProperty("--signal", colours[mask] || "#5d6376");
+    }
+    function updateInput() {
+        let next = gamepadMask;
+        for (const hand of held.values()) next |= hand;
+        setMask(next || (auto.checked ? demoMask() : 0));
+    }
+    function takeOver() {
+        if (!auto.checked) return;
+        auto.checked = false;
+        setMask(0);
+        for (const l of lights) l.up = -Infinity;
+    }
+    function press(key, hand) {
+        now = performance.now();
+        takeOver();
+        held.set(key, hand);
+        updateInput();
+    }
+    function lift(key) {
+        now = performance.now();
+        if (held.delete(key)) updateInput();
+    }
+    function reset() {
+        held.clear();
+        gamepadMask = 0;
+        setMask(0);
+    }
+    auto.onchange = () => {
+        if (auto.checked) start = performance.now();
+        updateInput();
+    };
+    pattern.onchange = () => { start = performance.now(); };
+    release.oninput = () => { byId("duration").value = release.value + " ms"; };
+    for (const option of options) {
+        option.onclick = () => {
+            style = option.dataset.style;
+            byId("name").textContent = option.querySelector("strong").textContent;
+            for (const other of options) other.setAttribute("aria-pressed", String(other === option));
+        };
+    }
+
+    const keys = { KeyF: 1, KeyJ: 2 };
+    window.addEventListener("keydown", e => {
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        const targetPad = pads.includes(e.target) && (e.code === "Space" || e.code === "Enter");
+        const hand = targetPad ? Number(e.target.dataset.mask) : keys[e.code];
+        if (!hand) return;
+        e.preventDefault();
+        if (!e.repeat) press(e.code, hand);
+    });
+    window.addEventListener("keyup", e => lift(e.code));
+    window.addEventListener("blur", reset);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) reset(); });
+    for (const pad of pads) {
+        const hand = Number(pad.dataset.mask);
+        pad.onpointerdown = e => {
+            if (e.button !== 0) return;
+            pad.setPointerCapture(e.pointerId);
+            press(e.pointerId, hand);
+        };
+        pad.onpointerup = pad.onlostpointercapture = pad.onpointercancel = e => lift(e.pointerId);
+        pad.oncontextmenu = e => e.preventDefault();
+        // Assistive technology can activate a button without a pointer or keyboard event.
+        pad.onclick = e => {
+            if (e.detail !== 0) return;
+            const key = Symbol();
+            press(key, hand);
+            setTimeout(() => lift(key), 180);
+        };
+    }
+    let supportsPad = !!navigator.getGamepads;
+    function gamepad() {
+        if (!document.hasFocus() || !supportsPad) return;
+        let devices;
+        try {
+            devices = navigator.getGamepads();
+        } catch {
+            // An embedded or restricted browser may disable the Gamepad API.
+            supportsPad = false;
+            gamepadMask = 0;
+            return;
+        }
+        let connected = false, pressed = 0;
+        for (const pad of devices) {
+            if (pad?.mapping !== "standard") continue;
+            connected = true;
+            const b = pad.buttons;
+            if (b[4]?.pressed || b[6]?.value >= .55 || b[10]?.pressed) pressed |= 1;
+            if (b[5]?.pressed || b[7]?.value >= .55 || b[11]?.pressed) pressed |= 2;
+        }
+        if (pressed) takeOver();
+        gamepadMask = pressed;
+        const device = byId("device");
+        if (device.parentElement.classList.contains("online") !== connected) {
+            device.parentElement.classList.toggle("online", connected);
+            device.textContent = connected ? "Controller connected" : "L1–L3 / R1–R3 or keyboard";
+        }
+    }
+
+    // Draw in 640-square Sticks playfield coordinates. All effects are geometric.
+    function surface(canvas) {
+        const ctx = canvas.getContext("2d");
+        const px = canvas.width;
+        ctx.setTransform(px / 640, 0, 0, px / 640, px / 2, px / 2);
+        ctx.clearRect(-320, -320, 640, 640);
+        ctx.lineCap = "round";
+        return ctx;
+    }
+    const resize = new ResizeObserver(entries => {
+        for (const entry of entries) {
+            const px = Math.round(entry.contentRect.width * Math.min(3, Math.max(1.5, devicePixelRatio)));
+            if (px > 0 && entry.target.width !== px) entry.target.width = entry.target.height = px;
+        }
+    });
+    document.querySelectorAll("canvas").forEach(canvas => resize.observe(canvas));
+
+    function arc(ctx, r, angle, span, width, ink) {
+        ctx.beginPath();
+        ctx.arc(0, 0, r, (angle - span / 2) * rad, (angle + span / 2) * rad);
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = width;
+        ctx.stroke();
+    }
+    function disc(ctx, x, y, r, ink) {
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = ink;
+        ctx.fill();
+    }
+    function tick(ctx, a, r1, r2, width, ink) {
+        const x = Math.cos(a * rad), y = Math.sin(a * rad);
+        ctx.beginPath();
+        ctx.moveTo(x * r1, y * r1);
+        ctx.lineTo(x * r2, y * r2);
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = width;
+        ctx.stroke();
+    }
+    function glow(ctx, x, y, size, ink, amount) {
+        ctx.save();
+        ctx.globalAlpha *= amount;
+        const gradient = ctx.createRadialGradient(x, y, 0, x, y, size);
+        gradient.addColorStop(0, ink);
+        gradient.addColorStop(.48, ink + "60");
+        gradient.addColorStop(1, ink + "00");
+        disc(ctx, x, y, size, gradient);
+        ctx.restore();
+    }
+    function band(ctx, r, start, end, widthAt, ink) {
+        const n = Math.ceil((end - start) / 2);
+        ctx.beginPath();
+        for (const sign of [1, -1]) {
+            for (let i = 0; i <= n; ++i) {
+                const a = (start + (end - start) * (sign === 1 ? i : n - i) / n) * rad;
+                const d = r + sign * widthAt(a, sign);
+                ctx.lineTo(Math.cos(a) * d, Math.sin(a) * d);
+            }
+        }
+        ctx.closePath();
+        ctx.fillStyle = ink;
+        ctx.fill();
+    }
+    function light(ctx, kind, hand, ink, level, flash, mini) {
+        if (level < .005) return;
+        ctx.save();
+        ctx.globalAlpha = level;
+        if (hand === 1) ctx.rotate(Math.PI);
+        const boost = mini ? 1.65 : 1;
+        if (kind === "rim") {
+            const r = guide + 15, span = 42 + 10 * flash;
+            const inset = r - guide - (mini ? 3.5 : 2);
+            // Only the half facing the guide needs a shorter falloff.
+            for (const scale of [1, -inset / 96]) {
+                ctx.save();
+                ctx.translate(r, 0);
+                ctx.scale(scale, 1);
+                ctx.beginPath();
+                ctx.rect(0, -96, 96, 192);
+                ctx.clip();
+                glow(ctx, 0, 0, 96, ink, .25 + .16 * flash);
+                ctx.restore();
+            }
+            for (const [w, paint] of [[18, ink + "14"], [11, ink + "33"], [5.5, ink], [1.4, "#ffffffae"]]) {
+                const outer = w * boost * (1 + flash * .4), inner = Math.min(outer, inset);
+                band(ctx, r, -span, span, (a, sign) => Math.cos(a / (span * rad) * Math.PI / 2) * (sign > 0 ? outer : inner), paint);
+            }
+        } else if (kind === "glow") {
+            ctx.beginPath();
+            ctx.arc(0, 0, guide - 1, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.scale(1, 1.62);
+            glow(ctx, guide + 23, 0, 194 + flash * 29, ink, .48 + .15 * flash);
+            glow(ctx, guide + 11, 0, 72 + flash * 16, ink, .54);
+        } else if (kind === "ticks") {
+            for (let i = -2; i <= 2; i++) {
+                const a = i * 6.4, r = guide + 14, length = 27 - 8 * Math.abs(i);
+                ctx.globalAlpha = level * (1 - Math.abs(i) * .19);
+                tick(ctx, a, r, r + length + flash * 11, 15 * boost, ink + "23");
+                tick(ctx, a, r, r + length + flash * 11, 7 * boost, ink);
+                if (i === 0) tick(ctx, a, r, r + length * .6, 2.6 * boost, "#ffffffbe");
+            }
+        } else {
+            const r = (mini ? 45 : 30) + flash * 6;
+            glow(ctx, r, 0, r * 2.15, ink, .33);
+            arc(ctx, r, 0, 106, 16 * boost, ink + "33");
+            arc(ctx, r, 0, 106, 7 * boost, ink);
+            arc(ctx, r, 0, 70, 2 * boost, "#ffffffaa");
+        }
+        ctx.restore();
+    }
+    function weighted(ctx, r, hand, angle) {
+        if (r < 1 || hand === 0) return;
+        const ink = hand === 3 ? colours[3] : ctx.createLinearGradient(-r, 0, r, 0);
+        if (hand !== 3) {
+            ink.addColorStop(hand === 1 ? 0 : 1, colours[hand]);
+            ink.addColorStop(hand === 1 ? .4 : .6, colours[hand] + "ed");
+            ink.addColorStop(hand === 1 ? 1 : 0, colours[hand] + "55");
+        }
+        const widthAt = a => {
+            const cos = Math.cos(a);
+            const bias = hand === 3 ? Math.abs(cos) : hand === 1 ? -cos : cos;
+            return Math.min(r, 1.3 + 5.7 * Math.pow(Math.max(0, .8 * bias + .2), 1.6));
+        };
+        const cut = 13.75 + Math.min(32, 15 / (r * rad));
+        const from = angle + cut, to = angle + 360 - cut;
+        band(ctx, r, from, to, widthAt, ink);
+        for (const a of [from * rad, to * rad]) disc(ctx, r * Math.cos(a), r * Math.sin(a), widthAt(a), ink);
+    }
+    function notes(ctx) {
+        if (pattern.value === "empty") return;
+        const still = pattern.value === "still";
+        const time = beat();
+        for (const [at, hand, , angle, stick] of beats) {
+            if (still && at !== 2) continue;
+            const until = still ? 0 : ((at - time + 8) % 8) * tempo();
+            const r = guide * (1 - until / 825);
+            if (r < 1) continue;
+            ctx.globalAlpha = clamp(r / 18);
+            weighted(ctx, r, hand, angle);
+            arc(ctx, r, angle, 27.5, 5, colours[stick]);
+            for (const edge of [angle - 13.75, angle + 13.75]) tick(ctx, edge, r - 7, r + 7, 5, colours[stick]);
+            tick(ctx, angle, r - 4.55, r + 4.55, 5, "#ffffff");
+            ctx.globalAlpha = 1;
+        }
+    }
+    function render(canvas, kind, mini) {
+        const ctx = surface(canvas);
+        disc(ctx, 0, 0, guide, "#080b12dc");
+        for (const l of lights) light(ctx, kind, l.hand, l.tint, l.level, l.flash, mini);
+        if (mini && !mask && lights.every(l => l.level < .005))
+            light(ctx, kind, 1, colours[1], .84, 0, true);
+        arc(ctx, guide, 0, 360, mini ? 5 : 2, "#ffffff8c");
+        if (!mini) notes(ctx);
+        disc(ctx, 0, 0, 12, "#e4e6fb74");
+        disc(ctx, 0, 0, 9, "#654774");
+    }
+    function frame(timestamp) {
+        now = timestamp;
+        gamepad();
+        updateInput();
+        for (const l of lights) {
+            const down = mask & l.hand;
+            l.level = down ? 1 : Math.pow(clamp(1 - (now - l.up) / release.valueAsNumber), 2);
+            l.flash = reduced ? 0 : Math.pow(clamp(1 - (now - l.down) / 135), 2);
+        }
+        render(scene, style, false);
+        for (const option of options) render(option.querySelector("canvas"), option.dataset.style, true);
+        requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -1,11 +1,8 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Shapes;
-using osu.Game.Audio;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Scoring;
@@ -18,7 +15,7 @@ using osuTK.Graphics;
 
 namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 {
-    public partial class DrawableSticksSlider : DrawableHitObject<SticksHitObject>, ISticksApproachRateAdjustable, ISticksTrackingSource
+    public partial class DrawableSticksSlider : DrawableSticksHitObject, ISticksApproachRateAdjustable, ISticksTrackingSource
     {
         private readonly SticksSliderHeadMarker headMarker;
         private readonly SticksRadialTimelinePath radialPath;
@@ -48,10 +45,6 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         public override bool HandlePositionalInput => false;
 
         public override bool DisplayResult => false;
-
-        public override IEnumerable<HitSampleInfo> GetSamples() => HitObject.NodeSamples.Count > 0 && HitObject.NodeSamples[0].Count > 0
-            ? SticksHitObject.CreatePlayableSamples(HitObject.NodeSamples[0])
-            : HitObject.CreatePlayableSamples();
 
         internal bool HeadHit => headHit;
 
@@ -149,6 +142,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 
             double now = Time.Current;
             refreshEditorGeometry(now);
+            headMarker.NoteStyle = playfield.StickNoteStyle;
             bool active = now >= HitObject.StartTime && now <= HitObject.EndTime;
             updateEditorHeadSample(now);
             double cueDuration = HitObject.ApproachDuration;
@@ -510,11 +504,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         {
             base.LoadSamples();
 
-            var slidingSamples = HitObject.CreatePlayableSlidingSamples();
-            if (slidingSamples.Count == 0)
-                slidingSamples.Add(HitObject.CreateHitSampleInfo("sliderslide"));
-
-            holdingSample.Samples = slidingSamples.Cast<ISampleInfo>().ToArray();
+            holdingSample.Samples = GetSlidingSamples();
         }
 
         public override void StopAllSamples()

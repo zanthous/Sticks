@@ -9,6 +9,7 @@ using osu.Framework.Graphics.Textures;
 using osu.Framework.Testing;
 using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Rulesets;
+using osu.Game.Rulesets.Sticks.Configuration;
 using osu.Game.Rulesets.Sticks.Edit.Blueprints;
 using osu.Game.Rulesets.Sticks.Objects;
 using osu.Game.Rulesets.Sticks.Objects.Drawables;
@@ -35,6 +36,37 @@ namespace osu.Game.Rulesets.Sticks.Tests
             var dependencies = new DependencyContainer(base.CreateChildDependencies(parent));
             dependencies.CacheAs<ISkinSource>(skinSource = new SwitchingSticksSkinProvider(dependencies.Get<ISkinSource>()));
             return dependencies;
+        }
+
+        [Test]
+        public void TestClickStyleChangesInPlacementAndExistingNotes()
+        {
+            SticksPlayfield playfield() => this.ChildrenOfType<SticksPlayfield>().Single();
+            SticksWeightedRing? placed() => playfield().AllHitObjects.OfType<DrawableSticksClick>().SingleOrDefault()?.Halo.Ring;
+            SticksWeightedRing? preview() => this.ChildrenOfType<SticksClickPlacementBlueprint>().SingleOrDefault()?.ChildrenOfType<SticksWeightedRing>().SingleOrDefault();
+            SticksRulesetConfigManager config = null!;
+            AddStep("add a left click", () =>
+            {
+                EditorClock.Stop();
+                EditorBeatmap.Clear();
+                EditorClock.Seek(2000);
+                var note = new SticksClick { StartTime = 2000, Side = StickSide.Left };
+                note.EnsureLegacyEditorMarker();
+                EditorBeatmap.Add(note);
+                config = (SticksRulesetConfigManager)RulesetConfigs.GetConfigFor(new SticksRuleset())!;
+            });
+            AddUntilStep("placed left arc visible", () => placed()?.Style == SticksClickNoteStyle.OpenArc);
+            AddStep("preview a right click", () =>
+            {
+                InputManager.PressKey(Key.Number4);
+                InputManager.ReleaseKey(Key.Number4);
+                InputManager.MoveMouseTo(playfield().ToScreenSpace(SticksPlayfield.PointAt(0, SticksPlayfield.INNER_RADIUS)));
+            });
+            AddUntilStep("preview points right", () => preview() is { Style: SticksClickNoteStyle.OpenArc, Emphasis: StickSide.Right });
+            AddStep("change style without switching tools", () => config.SetValue(SticksRulesetSetting.ClickNoteStyle, SticksClickNoteStyle.DottedArc));
+            AddUntilStep("placed note and preview update together", () => placed()?.Dots.Count == 18 && preview()?.Dots.Count == 18);
+            AddStep("restore default", () => config.GetBindable<SticksClickNoteStyle>(SticksRulesetSetting.ClickNoteStyle).SetDefault());
+            AddUntilStep("both restore open arcs", () => placed()?.Style == SticksClickNoteStyle.OpenArc && preview()?.Style == SticksClickNoteStyle.OpenArc);
         }
 
         [Test]

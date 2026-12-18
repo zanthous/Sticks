@@ -94,6 +94,15 @@ namespace osu.Game.Rulesets.Sticks.Tests
                         Side = slider.Side == StickSide.Left ? StickSide.Right : StickSide.Left,
                         Angle = i * 30 + 90,
                     });
+                    if (i % 3 == 0)
+                    {
+                        beatmap.HitObjects.Add(new SticksClickHold
+                        {
+                            StartTime = slider.StartTime + 400,
+                            Duration = 400,
+                            Side = SticksPlayfield.OppositeSide(slider.Side),
+                        });
+                    }
                     beatmap.HitObjects.Add(new SticksClick { StartTime = slider.StartTime + 650, Side = slider.Side });
                 }
                 foreach (var note in beatmap.HitObjects)
@@ -168,6 +177,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
             AddRepeatStep("warm trail stamps, particles and contact effects", () => exerciseEffects(500), 5);
             AddStep("measure warmed gameplay", () =>
             {
+                Assert.That(gameplay!.ChildrenOfType<SticksRimLight>().Count(light => light.Alpha > 0), Is.EqualTo(2));
                 effectDrawables = effectChildren();
                 collectGarbage();
                 before = GC.GetTotalMemory(false);
@@ -267,10 +277,10 @@ namespace osu.Game.Rulesets.Sticks.Tests
 
         private void exerciseEffects(int count)
         {
-            // Keep the actual gameplay cursors active so trail draw nodes are exercised too.
+            // Exercise both rim lights and both cursor trails during the graphics run.
             var input = (SticksReplayInputProvider)typeof(DrawableSticksRuleset)
                 .GetField("replayInputProvider", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(gameplay)!;
-            input.Update(Vector2.UnitX, -Vector2.UnitX);
+            input.Update(Vector2.UnitX, -Vector2.UnitX, leftStickButton: true, rightStickButton: true);
             playfield.ShowCursorTrails = true;
             playfield.HitEffects = SticksHitEffectMode.Always;
             var trails = gameplay!.ChildrenOfType<SticksCursorTrail>().ToArray();
@@ -291,6 +301,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
         private Drawable[] effectChildren() => gameplay!.ChildrenOfType<SticksContactBurstEffect>().Cast<Drawable>()
             .Concat(gameplay.ChildrenOfType<SticksContactParticleEmitter>())
             .Concat(gameplay.ChildrenOfType<SticksPerfectContactLayer>())
+            .Concat(gameplay.ChildrenOfType<SticksRimLight>())
             .Concat(gameplay.ChildrenOfType<SticksCursorTrail>()).ToArray();
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -298,6 +309,12 @@ namespace osu.Game.Rulesets.Sticks.Tests
         {
             track(gameplay!, "drawable ruleset");
             track(playfield, "playfield");
+            foreach (var layer in new[] { playfield.ClickHoldBodies, playfield.ClickHoldPresses, playfield.ClickTaps })
+            {
+                track(layer, "click layer");
+                foreach (var proxy in layer.Children)
+                    track(proxy, "click proxy");
+            }
             track(gameplay!.Beatmap, "playable beatmap");
             foreach (var child in gameplay!.ChildrenOfType<SticksReplayRecorder>())
                 track(child, "replay recorder");
@@ -314,7 +331,8 @@ namespace osu.Game.Rulesets.Sticks.Tests
             ownedTextures.Add(texture);
             var skin = new SticksTestSkin();
             foreach (string name in new[] { "sticks-playfield", "sticks-playfield-background", "sticks-cursor-left", "sticks-cursor-right",
-                         "sticks-cursortrail-left", "sticks-cursortrail-right", "sticks-note-centre", "sticks-click", "sticks-slider-head", "sticks-slider-reversal" })
+                         "sticks-cursortrail-left", "sticks-cursortrail-right", "sticks-note-centre", "sticks-click", "sticks-click-hold-body",
+                         "sticks-click-hold-tail", "sticks-slider-head", "sticks-slider-reversal" })
                 skin.Textures[name] = texture;
             track(skin, "skin");
             provider.Switch(skin);

@@ -26,6 +26,7 @@ async function setup(t, upstream, options = {}) {
     bindings: { PUBLIC_ORIGIN: origin, OSU_CLIENT_ID: "1", OSU_CLIENT_SECRET: "test-secret",
       RULESETS: config.vars.RULESETS, REPLAY_POLICY: options.replayPolicy ?? {} },
     d1Databases: ["DB"],
+    ...(options.gateway ? { serviceBindings: { OSU_EGRESS: options.gateway } } : {}),
     r2Buckets: ["REPLAYS"],
     ratelimits: Object.fromEntries(config.ratelimits.map(r => [r.name, {
       simple: { ...r.simple, ...(options.edgeLimit ? { limit: options.edgeLimit } : {}) }, namespace_id: r.namespace_id,
@@ -126,6 +127,49 @@ test("Workers runtime scheduled run renews the osu! token once using real D1", {
   assert.equal(token.token, "renewed");
   assert.ok(token.expires > Date.now() / 1000 + 86000);
   assert.deepEqual(await db.prepare("SELECT failures,blocked_until,lease_until FROM osu_api_state").first(), { failures: 0, blocked_until: 0, lease_until: 0 });
+});
+
+test("Workers runtime sends osu! requests through the Gateway binding", { timeout: 15000 }, async t => {
+  const viaGateway = [];
+  const { runtime, db, requests } = await setup(t, async () => new Response(null, { status: 500 }), { gateway: async request => {
+    viaGateway.push([request.method, request.url, (await request.json()).grant_type]);
+    return Response.json({ access_token: "renewed", expires_in: 86400 });
+  } });
+  await (await runtime.getWorker()).scheduled();
+  assert.deepEqual(viaGateway, [["POST", "https://osu.ppy.sh/oauth/token", "client_credentials"]]);
+  assert.deepEqual(requests, []);
+  assert.equal((await db.prepare("SELECT token FROM service_tokens").first()).token, "renewed");
+});
+
+test("Workers runtime holds a score while osu! refuses, then ranks it and takes its replay", { timeout: 30000 }, async t => {
+  const md5 = "0123456789abcdef0123456789abcdef", rule = config.vars.RULESETS.sticks;
+  let refuse = true;
+  const { runtime, db, requests, call } = await setup(t, async () => refuse
+    ? new Response("<html>", { status: 429, headers: { "Content-Type": "text/html" } })
+    : Response.json({ id: 1, beatmapset_id: 10, checksum: md5, mode_int: 0, ranked: 1 }));
+  await seedRuntimePlayer(db);
+  await db.prepare("INSERT INTO service_tokens VALUES('osu','public-token',?)").bind(Math.floor(Date.now() / 1000) + 86400).run();
+  const submit = async () => readOk(await call("/v1/rulesets/sticks/scores", {
+    scoreId: runtimeReplayId(1), userId: 42, beatmapId: 1, beatmapSetId: 10, sourceMd5: md5,
+    playedAt: Date.now() - 10000, generation: rule.generation, difficultyVersion: rule.difficultyVersion,
+    mods: 0, rate: 1, pp: 100, starRating: null, accuracy: 0.98, maxCombo: 500, totalScore: 980000, activationThreshold: 0.97,
+    judgements: [100, 2, 0, 0, 100, 2, 0, 0, 0, 0, 0, 0, 100, 0, 2, 0],
+  }, { Authorization: `Bearer ${replayToken}` }));
+  const waiting = { ruleset: "sticks", accepted: false, pending: true };
+  assert.deepEqual(await submit(), waiting);
+  assert.deepEqual(await submit(), waiting);
+  assert.deepEqual(requests, ["https://osu.ppy.sh/api/v2/beatmaps/1"]);
+
+  // Skip the minute's cooldown instead of waiting for it.
+  await db.batch([db.prepare("UPDATE osu_api_state SET blocked_until=0,next_request_at=0"), db.prepare("DELETE FROM osu_lookup_locks")]);
+  refuse = false;
+  await (await runtime.getWorker()).scheduled();
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM pending_scores").first()).n, 0);
+  assert.equal((await readOk(await call("/v1/rulesets/sticks/leaderboard"))).entries[0].pp, 100);
+  assert.deepEqual(await submit(), { ruleset: "sticks", accepted: true });
+  const stored = await runtimeUpload(runtime, 1);
+  assert.equal(stored.status, 201, await stored.text());
+  assert.equal(requests.length, 2);
 });
 
 test("Workers runtime concurrent uploads respect the global storage reservation", { timeout: 15000 }, async t => {

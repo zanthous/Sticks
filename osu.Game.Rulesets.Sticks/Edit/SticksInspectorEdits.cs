@@ -105,6 +105,9 @@ namespace osu.Game.Rulesets.Sticks.Edit
             if (Target.Angle != Angle)
                 Target.Angle = Angle;
 
+            if (Target is SticksClickHold click && duration.HasValue)
+                click.Duration = duration.Value;
+
             if (Target is SticksSlider slider)
             {
                 if (replacePath)
@@ -160,8 +163,10 @@ namespace osu.Game.Rulesets.Sticks.Edit
                 return fail("Change either the end time or the duration, not both together.", out error);
             if (globalDurationChanged && segmentDurationsChanged)
                 return fail("Change either the overall duration or individual segment durations in one edit.", out error);
-            if ((globalDurationChanged || segmentAnglesChanged || segmentDurationsChanged || segmentSpeedsChanged || nodeSizesChanged) && selection.Any(note => note is not SticksSlider))
-                return fail("Duration and path fields require a selection containing only sliders.", out error);
+            if (globalDurationChanged && selection.Any(note => note is not (SticksSlider or SticksClickHold)))
+                return fail("Only sliders and click holds have editable durations.", out error);
+            if ((segmentAnglesChanged || segmentDurationsChanged || segmentSpeedsChanged || nodeSizesChanged) && selection.Any(note => note is not SticksSlider))
+                return fail("Path fields require a selection containing only sliders.", out error);
             if ((segmentAnglesChanged || segmentDurationsChanged || segmentSpeedsChanged) && !CanEditSegments(selection))
                 return fail("Edit segment fields together only when the selected sliders have matching paths and segment durations.", out error);
             if (segmentSpeedsChanged && segmentAnglesChanged && edit.SegmentSpeeds!.Keys.Intersect(edit.SegmentAngles!.Keys).Any())
@@ -186,6 +191,8 @@ namespace osu.Game.Rulesets.Sticks.Edit
                     return fail("The angle is too large to represent its rendered position.", out error);
 
                 double? duration = target is IHasDuration sustained ? sustained.Duration : null;
+                if (target is SticksClickHold && globalDurationChanged)
+                    duration = edit.EndTime.HasValue ? edit.EndTime.Value - startTime : edit.Duration;
                 float[]? finalSegments = null;
                 double[]? finalSegmentDurations = null;
                 float[]? finalNodeSizes = null;
@@ -311,7 +318,7 @@ namespace osu.Game.Rulesets.Sticks.Edit
 
             foreach (SticksInspectorEditPlan plan in plans)
             {
-                if (plan.Target is not SticksSlider)
+                if (plan.Target is not (SticksSlider or SticksClickHold))
                     continue;
 
                 bool stationary = plan.SegmentAngles.All(arc => arc == 0);
@@ -344,7 +351,7 @@ namespace osu.Game.Rulesets.Sticks.Edit
         }
 
         private static bool checkpointBudgetExceeded(out string error) =>
-            fail($"A slider would generate more than {MAX_GENERATED_CHECKPOINTS} checkpoints. Reduce its rotations or duration.", out error);
+            fail($"A sustain would generate more than {MAX_GENERATED_CHECKPOINTS} checkpoints. Reduce its rotations or duration.", out error);
 
         private static bool introducesCollision(SticksInspectorEditPlan[] plans)
         {

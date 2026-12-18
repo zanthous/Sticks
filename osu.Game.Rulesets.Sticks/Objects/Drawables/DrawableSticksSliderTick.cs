@@ -1,10 +1,9 @@
 using osu.Framework.Allocation;
-using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Sticks.UI;
 
 namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 {
-    public partial class DrawableSticksSliderTick : DrawableHitObject<SticksHitObject>, ISticksApproachRateAdjustable
+    public partial class DrawableSticksSliderTick : DrawableSticksHitObject, ISticksApproachRateAdjustable
     {
         private SticksPlayfield playfield = null!;
 

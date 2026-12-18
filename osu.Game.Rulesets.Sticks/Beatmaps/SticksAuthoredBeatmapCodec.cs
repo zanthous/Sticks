@@ -49,6 +49,7 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
                 SticksSlider slider => $"{MARKER_PREFIX}s~{side}~{angle}~{number(slider.Duration)}~{number(slider.ArcAngle)}~{slider.RepeatCount}.wav",
                 SticksHold hold => $"{MARKER_PREFIX}h~{side}~{angle}~{number(hold.Duration)}.wav",
                 SticksSlice slice => $"{MARKER_PREFIX}x~{side}~{angle}~{(int)slice.Direction}.wav",
+                SticksClickHold click => $"{MARKER_PREFIX}ch~{side}~{angle}~{preciseNumber(click.Duration)}.wav",
                 SticksClick => $"{MARKER_PREFIX}c~{side}~{angle}.wav",
                 SticksFlick => $"{MARKER_PREFIX}f~{side}~{angle}.wav",
                 _ => throw new ArgumentException($"Unsupported authored Sticks object: {hitObject.GetType().Name}", nameof(hitObject)),
@@ -315,6 +316,17 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
                         Samples = samples,
                     };
 
+                case "ch" when parts.Length == 5 && parse(parts[4], out double clickDuration)
+                                    && hasValidDuration(source.StartTime, clickDuration) && source.StartTime + clickDuration > source.StartTime:
+                    return new SticksClickHold
+                    {
+                        StartTime = source.StartTime,
+                        Side = side,
+                        Angle = SticksHitObject.NormaliseAngle(angle),
+                        Duration = clickDuration,
+                        Samples = samples,
+                    };
+
                 case "c" when parts.Length == 4:
                     return new SticksClick
                     {
@@ -410,6 +422,7 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
             {
                 SticksSlider slider => new LegacyDurationProxyHitObject { Duration = slider.Duration },
                 SticksHold hold => new LegacyDurationProxyHitObject { Duration = hold.Duration },
+                SticksClickHold click => new LegacyDurationProxyHitObject { Duration = click.Duration },
                 _ => new LegacyProxyHitObject(),
             };
 

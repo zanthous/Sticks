@@ -1,0 +1,484 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Click colours and stick notes · osu!sticks</title>
+<div id="sticks-overlap-lab">
+  <div class="so-heading">
+    <label class="so-compare">Compare
+      <select class="so-mode">
+        <option value="colour">Click colour</option>
+        <option value="design">Stick note design</option>
+      </select>
+    </label>
+    <label class="so-clear"><input type="checkbox" class="so-gap"> Clear space around stick notes</label>
+  </div>
+  <div class="so-designs" role="group" aria-label="Stick note design for the comparison">
+    <button type="button" data-design="normal" aria-pressed="true"><canvas aria-hidden="true"></canvas>Standard</button>
+    <button type="button" data-design="outline" aria-pressed="false"><canvas aria-hidden="true"></canvas>Dark outline</button>
+    <button type="button" data-design="bold" aria-pressed="false"><canvas aria-hidden="true"></canvas>Bold arc</button>
+    <button type="button" data-design="inlay" aria-pressed="false"><canvas aria-hidden="true"></canvas>White inlay</button>
+    <button type="button" data-design="diamond" aria-pressed="false"><canvas aria-hidden="true"></canvas>Diamond</button>
+    <button type="button" data-design="stroke" aria-pressed="false"><canvas aria-hidden="true"></canvas>Bold outline</button>
+  </div>
+  <div class="so-bar">
+    <label>Stick notes
+      <select class="so-scene">
+        <option value="mix">Mixed colours</option>
+        <option value="match">Same colour</option>
+        <option value="contrast">Opposite colour</option>
+        <option value="path">Flick holds</option>
+      </select>
+    </label>
+    <label>Click style
+      <select class="so-style">
+        <option value="dot">Dotted arc</option>
+        <option value="weighted">Weighted halo</option>
+        <option value="open">Open arc</option>
+        <option value="original">Original halo</option>
+      </select>
+    </label>
+    <label>Hand
+      <select class="so-hand">
+        <option value="L">Left</option><option value="R">Right</option><option value="B">Both</option>
+      </select>
+    </label>
+    <label>Hold display
+      <select class="so-hold">
+        <option value="body">Body only</option>
+        <option value="full">Body and tail</option>
+        <option value="tail">Tail only</option>
+        <option value="tap">Tap</option>
+      </select>
+    </label>
+  </div>
+  <div class="so-palette">
+    <label class="so-mix-label" for="so-mix">
+      <span>Mix clicks toward white <output for="so-mix" class="so-percent">10%</output></span>
+      <input id="so-mix" type="range" class="so-mix" min="0" max="100" step="1" value="10">
+    </label>
+    <div class="so-samples" role="group" aria-label="Original and mixed click colours">
+      <div data-side="L"><i></i><span>Left<code></code></span></div>
+      <div data-side="R"><i></i><span>Right<code></code></span></div>
+      <div data-side="B"><i></i><span>Both<code></code></span></div>
+    </div>
+  </div>
+  <div class="so-views">
+    <figure><figcaption>Original · 0% white</figcaption><canvas aria-label="Reference playfield"></canvas></figure>
+    <figure><figcaption aria-live="polite">Preview · 10% white</figcaption><canvas aria-label="Comparison playfield"></canvas></figure>
+  </div>
+  <div class="so-player">
+    <button class="so-play" type="button" aria-pressed="false">Play</button>
+    <select class="so-speed" aria-label="Playback speed">
+      <option value="0.25">¼×</option><option value="0.5" selected>½×</option><option value="1">1×</option>
+    </select>
+    <input type="range" class="so-time" min="-705" max="1210" value="-115" step="1" aria-label="Time from button press">
+    <output class="so-clock">−115 ms</output>
+    <div class="so-jumps">
+      <button type="button" data-ms="-115">Approach</button>
+      <button type="button" data-ms="240">Crossing</button>
+      <button type="button" data-ms="942">Release</button>
+    </div>
+  </div>
+</div>
+<style>
+  html:has(> body > #sticks-overlap-lab:only-of-type) { background:#0f1019; color-scheme:dark }
+  #sticks-overlap-lab {
+    color-scheme:dark; background:#151722; color:#f7f7fc; border-radius:16px;
+    font:500 14px/1.35 "Segoe UI",system-ui,sans-serif; overflow:hidden; container-type:inline-size;
+    --line:#353746; --pink:#ff75ad; max-width:1090px; margin-inline:auto;
+  }
+  #sticks-overlap-lab * { box-sizing:border-box }
+  #sticks-overlap-lab :is(button,select) {
+    background:#303343; color:#faf9ff; border:1px solid #424659; padding:7px 10px;
+    font:inherit; border-radius:8px; min-width:0; min-height:36px;
+  }
+  #sticks-overlap-lab :is(button,select):hover { background:#414659 }
+  #sticks-overlap-lab :is(button,select,input):focus-visible { outline:2px solid var(--pink); outline-offset:2px }
+  #sticks-overlap-lab .so-heading {
+    display:flex; align-items:center; justify-content:space-between; padding:14px 16px 10px; gap:8px; flex-wrap:wrap;
+  }
+  #sticks-overlap-lab label.so-compare { display:flex; align-items:center; gap:10px; color:#f3edff; font-size:15px }
+  #sticks-overlap-lab label.so-clear { display:flex; align-items:center; color:#f3edff; font-size:14px; gap:8px }
+  #sticks-overlap-lab .so-clear input { accent-color:var(--pink); width:18px; height:18px; margin:0; flex:none }
+  #sticks-overlap-lab .so-designs {
+    display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; padding:0 16px 14px;
+  }
+  #sticks-overlap-lab .so-designs button {
+    font-size:13px; padding:0 0 7px; background:#202334; border:2px solid transparent; overflow:hidden;
+  }
+  #sticks-overlap-lab .so-designs canvas { display:block; width:100%; height:56px; margin-bottom:5px; background:#070910 }
+  #sticks-overlap-lab .so-designs button:hover { background:#353850 }
+  #sticks-overlap-lab .so-designs button[aria-pressed=true] { border-color:var(--pink); background:#40263c; font-weight:700 }
+  #sticks-overlap-lab .so-designs button[aria-pressed=true]::after { content:' ✓' }
+  #sticks-overlap-lab .so-bar {
+    display:grid; grid-template-columns:1.2fr 1.15fr .75fr 1.1fr; gap:10px;
+    background:#1d202e; padding:14px 16px; border-bottom:1px solid var(--line);
+  }
+  #sticks-overlap-lab label { display:grid; min-width:0; color:#b7bbd2; font-size:12px; gap:5px }
+  #sticks-overlap-lab label select { font-size:14px }
+  #sticks-overlap-lab .so-palette {
+    display:grid; grid-template-columns:1fr minmax(344px,.85fr); gap:32px;
+    background:#1d202e; padding:12px 16px; align-items:center;
+  }
+  #sticks-overlap-lab label.so-mix-label { color:#fff; font-size:14px; gap:0 }
+  #sticks-overlap-lab .so-mix-label span { display:flex; align-items:center; justify-content:space-between }
+  #sticks-overlap-lab .so-percent { color:var(--pink); font-size:18px; font-weight:700 }
+  #sticks-overlap-lab .so-mix { width:100%; height:25px; margin:0; accent-color:var(--pink) }
+  #sticks-overlap-lab .so-samples { display:flex; align-items:center; justify-content:space-between; gap:4px }
+  #sticks-overlap-lab .so-samples div { display:flex; align-items:center; gap:8px; font-size:13px }
+  #sticks-overlap-lab .so-samples i { width:34px; height:34px; border-radius:50%; background:linear-gradient(90deg,var(--base) 50%,var(--mix) 50%) }
+  #sticks-overlap-lab .so-samples code { display:block; font:12px/1.35 Consolas,monospace; color:#c8cde3 }
+  #sticks-overlap-lab .so-views { display:grid; grid-template-columns:1fr 1fr; background:#0f1019 }
+  #sticks-overlap-lab figure { margin:0; padding:12px 8px; min-width:0; text-align:center }
+  #sticks-overlap-lab figure+figure { box-shadow:inset 1px 0 var(--line) }
+  #sticks-overlap-lab figcaption { font-size:15px; font-weight:600; padding:1px 0 5px; color:#c6cada }
+  #sticks-overlap-lab figure+figure figcaption { color:var(--pink) }
+  #sticks-overlap-lab figure canvas { display:block; width:100%; max-width:440px; aspect-ratio:1; margin:auto; background:radial-gradient(circle,#000 0 63.6%,transparent 63.95%) }
+  #sticks-overlap-lab .so-player {
+    display:flex; align-items:center; gap:8px; padding:13px 16px; flex-wrap:wrap; border-top:1px solid var(--line);
+  }
+  #sticks-overlap-lab .so-play { background:var(--pink); color:#2b1426; border:0; font-weight:700; min-width:68px }
+  #sticks-overlap-lab .so-play:hover { background:#ff96c1 }
+  #sticks-overlap-lab .so-time { flex:1; min-width:100px; margin:0; height:32px; accent-color:var(--pink) }
+  #sticks-overlap-lab output { text-align:right; font-variant-numeric:tabular-nums; min-width:72px }
+  #sticks-overlap-lab .so-jumps { display:flex; gap:5px }
+  @container (max-width:755px) {
+    #sticks-overlap-lab .so-palette { padding:10px; gap:14px; grid-template-columns:1fr 294px }
+    #sticks-overlap-lab .so-samples div { gap:5px }
+    #sticks-overlap-lab .so-samples i { width:27px; height:27px }
+    #sticks-overlap-lab .so-designs { grid-template-columns:repeat(3,minmax(0,1fr)); padding-inline:10px; gap:5px }
+    #sticks-overlap-lab .so-designs canvas { height:44px }
+    #sticks-overlap-lab .so-heading { padding:12px 10px }
+    #sticks-overlap-lab .so-bar { grid-template-columns:1fr 1fr; padding:10px }
+    #sticks-overlap-lab .so-jumps { width:100% }
+    #sticks-overlap-lab .so-jumps button { flex:1; padding-inline:4px }
+    #sticks-overlap-lab .so-player { padding:10px; gap:6px }
+    #sticks-overlap-lab .so-time { min-width:45px }
+  }
+  @container (max-width:610px) {
+    #sticks-overlap-lab .so-palette { grid-template-columns:1fr; gap:7px }
+    #sticks-overlap-lab .so-samples i { width:24px; height:24px }
+    #sticks-overlap-lab .so-samples code { font-size:11px }
+  }
+  @container (max-width:500px) {
+    #sticks-overlap-lab .so-views { grid-template-columns:1fr }
+    #sticks-overlap-lab figure { padding:8px }
+    #sticks-overlap-lab figure+figure { box-shadow:inset 0 1px var(--line) }
+    #sticks-overlap-lab figure canvas { max-width:305px }
+    #sticks-overlap-lab .so-designs button { font-size:12px }
+    #sticks-overlap-lab .so-designs button[aria-pressed=true]::after { content:'' }
+    #sticks-overlap-lab .so-bar select { padding-inline:4px }
+  }
+  @media (pointer:coarse) {
+    #sticks-overlap-lab :is(button,select,.so-time,.so-clear,.so-mix) { min-height:44px }
+    #sticks-overlap-lab label select { font-size:16px; padding-inline:4px }
+    @container (max-width:385px) { #sticks-overlap-lab .so-bar { grid-template-columns:1fr } }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('sticks-overlap-lab');
+  const find = name => root.querySelector('.so-' + name);
+  const fields = ['scene','style','hand','hold','speed','mode'];
+  const [scene,style,hand,hold,speed,mode] = fields.map(find);
+  const mix=find('mix'), percent=find('percent'), samples=Array.from(root.querySelectorAll('[data-side]'));
+  const gap = find('gap'), designs = Array.from(root.querySelectorAll('[data-design]'));
+  let design = designs.find(b=>b.getAttribute('aria-pressed')==='true');
+  const time = find('time'), clock = find('clock'), play = find('play');
+  const views = Array.from(root.querySelectorAll('figure canvas'));
+  const jumps = Array.from(root.querySelectorAll('[data-ms]'));
+  const PI = Math.PI, rad = PI/180, guide = 230, duration = 1080, travel = 825, view = 510;
+  // Use the game's unrounded RGB values. Interpolate only the click tint,
+  // so the original alpha, trail geometry and directional colours stay fixed.
+  const channels = {L:[.2,.62,1], R:[1,.25,.3], B:[192/255,92/255,1]};
+  function tint(side,amount) {
+    return '#'+channels[side].map(n=>Math.round(255*(n+(1-n)*amount/100)).toString(16).padStart(2,'0')).join('');
+  }
+  const palette = {L:tint('L',0), R:tint('R',0), B:tint('B',0)};
+  const clicks = {...palette};
+  function updateColours() {
+    const amount=mix.valueAsNumber;
+    percent.textContent=amount+'%';
+    mix.setAttribute('aria-valuetext',amount+'% toward white');
+    for(const sample of samples) {
+      const side=sample.dataset.side;
+      clicks[side]=tint(side,amount);
+      sample.style.setProperty('--base',palette[side]);
+      sample.style.setProperty('--mix',clicks[side]);
+      sample.querySelector('code').textContent=clicks[side].toUpperCase();
+    }
+  }
+  const unit = n => Math.min(1,Math.max(0,n));
+  const xy = (r,a) => [r*Math.cos(a*rad),r*Math.sin(a*rad)];
+  const delta = (a,b) => Math.abs(((a-b+900)%360)-180);
+  const at = (offset,t) => guide*unit(1+(t-offset)/travel);
+  let t = -115, raf = 0, last = 0;
+
+  function arc(c,r,mid,sweep,colour,width) {
+    if (r<=0 || width<=0) return;
+    c.beginPath(); c.arc(0,0,r,(mid-sweep/2)*rad,(mid+sweep/2)*rad);
+    c.strokeStyle=colour; c.lineWidth=width; c.stroke();
+  }
+  function disc(c,r,a,w,colour) {
+    c.beginPath(); c.arc(...xy(r,a),w,0,PI*2); c.fillStyle=colour; c.fill();
+  }
+  function spoke(c,r,a,half,colour,width) {
+    c.beginPath(); c.moveTo(...xy(r-half,a)); c.lineTo(...xy(r+half,a));
+    c.strokeStyle=colour; c.lineWidth=width; c.stroke();
+  }
+  // Every comparison uses the same centre line, hit span and timing.
+  function stick(c,h,mode) {
+    const bold=mode==='bold'||mode==='stroke', inlay=mode==='inlay';
+    const ink='#030611', paper='#fff', width=bold?8:inlay?8:5;
+    c.save(); c.globalAlpha=h.alpha;
+    function strokes(colour,w,half) {
+      arc(c,h.r,h.a,h.span,colour,w);
+      for (const side of [-1,1]) spoke(c,h.r,h.a+side*h.span/2,half,colour,w);
+    }
+    if(mode==='outline'||mode==='stroke') {
+      strokes(ink,width+6,7);
+      spoke(c,h.r,h.a,bold?7:4.55,ink,bold?12:11);
+    }
+    strokes(h.colour,width,7);
+    if(inlay) {
+      arc(c,h.r,h.a,h.span,paper,2.25);
+      spoke(c,h.r,h.a,7,ink,8);
+    }
+    if(mode==='diamond') {
+      c.translate(...xy(h.r,h.a)); c.rotate(h.a*rad);
+      c.beginPath(); c.moveTo(-9,0); c.lineTo(0,-6); c.lineTo(9,0); c.lineTo(0,6); c.closePath();
+      c.strokeStyle=ink; c.lineWidth=5; c.stroke();
+      c.fillStyle=paper; c.fill();
+    } else {
+      spoke(c,h.r,h.a,bold||inlay?7:4.55,paper,bold?6:5);
+    }
+    c.restore();
+  }
+  function swatches() {
+    for(const button of designs) {
+      const canvas=button.querySelector('canvas'), box=canvas.getBoundingClientRect();
+      const ratio=Math.min(2,window.devicePixelRatio||1);
+      canvas.width=Math.max(1,Math.round(box.width*ratio)); canvas.height=Math.max(1,Math.round(box.height*ratio));
+      const c=canvas.getContext('2d'), scale=Math.min(canvas.width/96,canvas.height/37);
+      c.setTransform(scale,0,0,scale,canvas.width/2,canvas.height/2+100*scale);
+      c.lineCap=c.lineJoin='round';
+      for(let a=210;a<=330;a+=10) tapered(c,60,152,a,1.56,5.33,clicks[hand.value]);
+      stick(c,{r:102,a:270,span:36,colour:palette[hand.value],alpha:1},button.dataset.design);
+    }
+  }
+  function heads() {
+    const mirror=hand.value==='R';
+    return [[-115,219,28,'R',390],[14,165,28,'L',265],[375,131,32,'R'],[507,166,25,'L'],
+            [660,196,26,'L',320],[810,226,30,'R'],[1094,163,28,'L'],[1230,120,23,'R']]
+      .map(([ms,angle,span,s,length]) => {
+        const r=at(ms,t), a=mirror?180-angle:angle;
+        let side=mirror?(s==='L'?'R':'L'):s;
+        if(scene.value==='match') side=hand.value;
+        if(scene.value==='contrast') side=hand.value==='B'?s:mirror?'L':'R';
+        const duration=scene.value==='path'&&length?length:0;
+        return {r,a,span,colour:palette[side],tail:at(ms+duration,t),
+          alpha:Math.min(unit(r/18),unit(1-(t-ms-duration)/90))};
+      }).filter(h=>h.r>0 && h.alpha>0);
+  }
+  function ribbon(c,h) {
+    if(h.tail>=h.r) return;
+    const lo=h.a-h.span/2, hi=h.a+h.span/2;
+    c.save(); c.globalAlpha=h.alpha;
+    c.beginPath(); c.arc(0,0,h.r,lo*rad,hi*rad);
+    c.arc(0,0,h.tail,hi*rad,lo*rad,true); c.closePath();
+    c.fillStyle=h.colour+'d1'; c.fill();
+    c.strokeStyle=h.colour; c.lineWidth=3; c.stroke();
+    c.strokeStyle='#ffffff66'; c.lineWidth=1.25; c.stroke(); c.restore();
+  }
+  function visibility(point,heads,pad) {
+    let opacity=1;
+    const [r,a]=point;
+    for (const h of heads) {
+      const outside=Math.max(0,delta(a,h.a)-h.span/2)*rad;
+      const d=Math.hypot(r-h.r*Math.cos(outside),h.r*Math.sin(outside));
+      const k=unit((d-11-pad)/7);
+      opacity=Math.min(opacity,1-unit(h.r/28)*(1-k*k*(3-2*k)));
+    }
+    return opacity;
+  }
+  function tapered(c,r0,r1,a,lo,hi,colour) {
+    const [x0,y0]=xy(r0,a), [x1,y1]=xy(r1,a);
+    const [nx,ny]=xy(1,a+90);
+    const wash=c.createLinearGradient(x0,y0,x1,y1);
+    wash.addColorStop(0,colour+'26'); wash.addColorStop(1,colour+'8f');
+    c.beginPath(); c.moveTo(x0-nx*lo,y0-ny*lo); c.lineTo(x0+nx*lo,y0+ny*lo);
+    c.lineTo(x1+nx*hi,y1+ny*hi); c.lineTo(x1-nx*hi,y1-ny*hi);
+    c.closePath(); c.fillStyle=wash; c.fill();
+  }
+  function fan(c,r0,r1,mid,lo,hi,colour,alpha) {
+    const wash=c.createRadialGradient(0,0,r0,0,0,r1);
+    wash.addColorStop(0,colour+'66'); wash.addColorStop(1,colour);
+    c.save(); c.globalAlpha*=alpha;
+    c.beginPath(); c.arc(0,0,r1,(mid-hi)*rad,(mid+hi)*rad);
+    c.arc(0,0,r0,(mid+lo)*rad,(mid-lo)*rad,true); c.closePath();
+    c.fillStyle=wash; c.fill(); c.restore();
+    if (hi<180) for (const sign of [-1,1]) {
+      c.beginPath(); c.moveTo(...xy(r0,mid+sign*lo)); c.lineTo(...xy(r1,mid+sign*hi));
+      c.strokeStyle=colour+'99'; c.lineWidth=2.2; c.stroke();
+    }
+  }
+  function clear(c,list) {
+    c.save(); c.globalCompositeOperation='destination-out';
+    for (const h of list) {
+      const strength=unit(h.r/28);
+      let prev=0;
+      for(let j=7;j>=0;j--) {
+        const k=j/8, next=(1-k*k*(3-2*k))*strength;
+        c.globalAlpha=unit((next-prev)/(1-prev));
+        arc(c,h.r,h.a,h.span,'#000',2*(11+j));
+        prev=next;
+      }
+    }
+    c.restore();
+  }
+  function paint(canvas,mode,list,space,colour) {
+    const size=Math.max(1,Math.round(canvas.getBoundingClientRect().width*Math.min(2,devicePixelRatio||1)));
+    if(canvas.width!==size || canvas.height!==size) canvas.width=canvas.height=size;
+    const c=canvas.getContext('2d');
+    c.setTransform(size/view,0,0,size/view,size/2,size/2);
+    c.clearRect(-view/2,-view/2,view,view);
+    c.lineCap='round'; c.lineJoin='round';
+    const active=hold.value!=='tap', showBody=active && hold.value!=='tail', showTail=active && hold.value!=='body';
+    const end=active?duration:0, outer=at(0,t), inner=at(end,t);
+    const mid=hand.value==='L'?180:0, double=hand.value==='B';
+    const weighted=style.value==='weighted', open=style.value==='open', dot=style.value==='dot';
+    const sweep=open&&!double?180:360;
+    const rays=Array.from({length:double?36:18},(_,i)=>{
+      const a=(double?5:mid-85)+10*i;
+      return {a,w:Math.min(outer*.056,6.5*(.45+.55*Math.abs(Math.cos(a*rad))))};
+    });
+    const centres=weighted&&double?[0,180]:[mid];
+    const half=weighted?36:sweep/2;
+    const life=unit(1-(t-end)/140);
+    if(outer>1 && life>0) {
+      c.save();
+      if((open||dot)&&!double) {
+        c.beginPath(); c.rect(mid===180?-view/2:0,-view/2,view/2,view); c.clip();
+      }
+      if(active && outer>inner+.1) {
+        if(showBody) {
+          c.save(); c.globalAlpha=Math.min(unit(outer/18),unit((outer-inner)/9));
+          if(dot) for(const {a,w} of rays)
+            tapered(c,inner,outer,a,Math.min(w*.48,inner*.026),w*.82,colour);
+          else for(const angle of centres)
+            fan(c,inner,outer,angle,half,weighted?57:half,colour,weighted ? .4 : open ? .3 : .22);
+          c.restore();
+        }
+        if(showTail && inner>=2) {
+          c.save(); c.globalAlpha=unit(inner/32);
+          if(dot) for(const {a,w} of rays) {
+            const radius=Math.min(inner*.068,w+1.4);
+            c.globalAlpha=unit(inner/32)*(space?visibility([inner,a],list,radius):1);
+            disc(c,inner,a,radius,colour); disc(c,inner,a,radius*.54,'#0d0f19');
+          } else for(const angle of centres) {
+            const width=Math.min(inner*.11,weighted?5.5:open?4.75:4);
+            arc(c,inner,angle,2*half,colour,2*width); arc(c,inner,angle,2*half,'#0d0f19',.86*width);
+          }
+          c.restore();
+        }
+      }
+      c.save(); c.globalAlpha=life;
+      if(dot) for(const {a,w} of rays) {
+        c.globalAlpha=life*unit(outer/18)*(space?visibility([outer,a],list,w):1);
+        disc(c,outer,a,w,colour);
+      } else if(weighted) {
+        for(let a=0;a<360;a+=1) {
+          const cosine=Math.cos(a*rad), bias=double?Math.abs(cosine):hand.value==='L'?-cosine:cosine;
+          const w=1.3+5.7*Math.pow(Math.max(0,.8*bias+.2),1.6);
+          const d=(1-bias)/2;
+          c.globalAlpha=life*unit(outer/18)*(double?1:d<.4?1-.175*d:1.33-d);
+          c.lineCap='butt'; arc(c,outer,a,1.12,colour,2*w);
+        }
+      } else arc(c,outer,mid,sweep,colour,open?6:5);
+      c.restore();
+      if(space) clear(c,list);
+      c.restore();
+    }
+    c.save(); c.globalCompositeOperation='destination-over';
+    arc(c,guide,0,360,'#ffffff91',1.45);
+    c.restore();
+    for(const h of list) ribbon(c,h);
+    for(const h of list) stick(c,h,mode);
+  }
+  function render() {
+    const tap=hold.value==='tap';
+    jumps.slice(1).forEach(button=>button.disabled=tap);
+    time.max=tap?130:duration+130;
+    t=Math.max(+time.min,Math.min(+time.max,t));
+    time.value=Math.round(t);
+    clock.textContent=(t<-.5?'−':t>.5?'+':'')+Math.abs(Math.round(t))+' ms';
+    const colourMode=mode.value==='colour';
+    const name=design.textContent, amount=mix.value+'% white';
+    const title=colourMode ? name+' · '+amount : name+(gap.checked?' + local gap':'');
+    const original=colourMode ? name+' · 0% white' : 'Standard · no gap';
+    const reference=root.querySelector('figure figcaption');
+    if(reference.textContent!==original) reference.textContent=original;
+    const caption=root.querySelector('figure+figure figcaption');
+    if(caption.textContent!==title) caption.textContent=title;
+    const list=heads();
+    const side=hand.value;
+    paint(views[0],mode.value==='design'?'normal':design.dataset.design,list,colourMode&&gap.checked,colourMode?palette[side]:clicks[side]);
+    paint(views[1],design.dataset.design,list,gap.checked,clicks[side]);
+  }
+  function choose(b) {
+    design=b;
+    for(const button of designs) button.setAttribute('aria-pressed',String(button===design));
+  }
+  function save() {
+    const modelContent=Object.fromEntries(fields.map(key=>[key,find(key).value]));
+    modelContent.whiteMix=mix.valueAsNumber;
+    modelContent.design=design.dataset.design; modelContent.gap=gap.checked;
+    window.openai?.setWidgetState?.({modelContent,privateContent:{time:Math.round(t)}})?.catch(()=>{});
+  }
+  function pause() {
+    cancelAnimationFrame(raf); raf=0; play.textContent='Play'; play.setAttribute('aria-pressed','false');
+  }
+  function restore(s) {
+    if(!s) return;
+    pause();
+    const saved=s.modelContent||{};
+    if(Number.isFinite(saved.whiteMix)) mix.value=Math.max(0,Math.min(100,saved.whiteMix));
+    const legacy={space:'normal',stroke:'stroke',both:'stroke'};
+    choose(designs.find(b=>b.dataset.design===(saved.design||legacy[saved.option]))||design);
+    gap.checked=saved.gap===true||saved.option==='space'||saved.option==='both';
+    for(const key of fields) {
+      const value=s.modelContent?.[key];
+      if(Array.from(find(key).options).some(o=>o.value===value)) find(key).value=value;
+    }
+    if(Number.isFinite(s.privateContent?.time)) t=s.privateContent.time;
+  }
+  function advance(now) {
+    t+=Math.min(65,now-last)*Number(speed.value); last=now;
+    if(t>Number(time.max)) t=Number(time.min);
+    render(); raf=requestAnimationFrame(advance);
+  }
+  play.addEventListener('click',()=>{
+    if(raf) { pause(); save(); return; }
+    play.textContent='Pause'; play.setAttribute('aria-pressed','true');
+    last=performance.now(); raf=requestAnimationFrame(advance);
+  });
+  for(const button of designs) button.addEventListener('click',()=>{choose(button);render();save()});
+  gap.addEventListener('change',()=>{render();save()});
+  mix.addEventListener('input',()=>{updateColours();swatches();render()});
+  mix.addEventListener('change',save);
+  for(const key of fields) find(key).addEventListener('change',()=>{
+    if(key==='hold' && hold.value==='tap' && t>0) t=-115;
+    if(key==='hand') swatches();
+    render(); save();
+  });
+  time.addEventListener('input',()=>{pause();t=time.valueAsNumber;render()});
+  time.addEventListener('change',save);
+  for(const button of jumps) button.addEventListener('click',()=>{pause();t=Number(button.dataset.ms);render();save()});
+  window.addEventListener('openai:set_globals',e=>{restore(e.detail?.globals?.widgetState); updateColours(); resize()});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+  restore(window.openai?.widgetState);
+  updateColours();
+  function resize() { swatches(); render() }
+  new ResizeObserver(resize).observe(root);
+  resize();
+})();
+</script>

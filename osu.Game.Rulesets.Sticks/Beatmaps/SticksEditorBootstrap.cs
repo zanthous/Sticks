@@ -12,7 +12,6 @@ using osu.Framework.Threading;
 using osu.Game.Beatmaps;
 using osu.Game.Database;
 using osu.Game.Rulesets;
-using osu.Game.Rulesets.Sticks.Configuration;
 using osu.Game.Rulesets.Sticks.Objects;
 using osu.Game.Screens;
 using osu.Game.Screens.Select;
@@ -478,10 +477,7 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
             // This command is only exposed for a source difficulty already verified as mode 0.
             // Force procedural conversion so arbitrary osu!standard sample filenames cannot be
             // mistaken for the hidden carrier data used when reopening an authored Sticks map.
-            var converter = new SticksBeatmapConverter(source.Beatmap, rulesetInstance, forceProceduralConversion: true)
-            {
-                DisableBeatmapHitsounds = SticksRulesetConfigManager.DisableBeatmapHitsoundsForConversion,
-            };
+            var converter = new SticksBeatmapConverter(source.Beatmap, rulesetInstance, forceProceduralConversion: true);
             IBeatmap converted = converter.Convert(CancellationToken.None);
 
             IBeatmapProcessor? processor = rulesetInstance.CreateBeatmapProcessor(converted);

@@ -15,6 +15,7 @@ using osu.Framework.Testing;
 using osu.Framework.Timing;
 using osu.Game.Audio;
 using osu.Game.Beatmaps;
+using osu.Game.Rulesets.Sticks.Configuration;
 using osu.Game.Rulesets.Sticks.Objects;
 using osu.Game.Rulesets.Sticks.Objects.Drawables;
 using osu.Game.Rulesets.Sticks.Skinning;
@@ -33,6 +34,45 @@ namespace osu.Game.Rulesets.Sticks.Tests
 
         [Resolved]
         private IRenderer renderer { get; set; } = null!;
+
+        [Test]
+        public void TestHoldBodyAndTailAreIndependentlySkinnable()
+        {
+            SwitchingSticksSkinProvider provider = null!;
+            SticksClickHalo halo = null!;
+            Texture strip = null!, marker = null!;
+            AddStep("show held click", () =>
+            {
+                Clear();
+                strip = createTexture(64, 32);
+                marker = createTexture(128, 128);
+                Add(provider = new SwitchingSticksSkinProvider
+                {
+                    Child = halo = new SticksClickHalo { Anchor = Anchor.Centre },
+                });
+                halo.SetGeometry(220, SticksClickNoteStyle.OpenArc, Color4.Red, StickSide.Right);
+                halo.SetSustain(92, Color4.Red, StickSide.Right, display: SticksClickHoldDisplay.BodyAndTail);
+            });
+            AddUntilStep("default geometry loaded", () => halo.Sustain.IsLoaded && halo.Sustain.BodyTexture == null && halo.Sustain.TailTexture == null);
+            AddStep("supply custom strip", () => provider.Switch(new SticksTestSkin { Textures = { ["sticks-click-hold-body"] = strip } }));
+            AddUntilStep("body changed, procedural tail remains", () => halo.Sustain.BodyTexture == strip && halo.Sustain.TailTexture == null);
+            AddStep("add a custom end marker", () => provider.Switch(new SticksTestSkin
+            {
+                Textures = { ["sticks-click-hold-body"] = strip, ["sticks-click-hold-tail"] = marker },
+            }));
+            AddUntilStep("both assets applied", () => halo.Sustain.BodyTexture == strip && halo.Sustain.TailTexture == marker);
+            AddStep("use the default display with dotted trails", () =>
+            {
+                halo.SetGeometry(220, SticksClickNoteStyle.DottedArc, Color4.Red, StickSide.Right);
+                halo.SetSustain(92, Color4.Red, StickSide.Right);
+            });
+            AddAssert("tail visibility independent of skin", () => halo.Sustain.Display == SticksClickHoldDisplay.BodyOnly && halo.Sustain.TailTexture == marker);
+            AddStep("remove only strip", () => provider.Switch(new SticksTestSkin { Textures = { ["sticks-click-hold-tail"] = marker } }));
+            AddUntilStep("strip cleared", () => halo.Sustain.BodyTexture == null && halo.Sustain.TailTexture == marker);
+            AddStep("restore defaults", () => provider.Switch(new SticksTestSkin()));
+            AddUntilStep("default appearance restored", () => halo.Sustain.BodyTexture == null && halo.Sustain.TailTexture == null
+                && halo.Sustain.HeadRadius == 220 && halo.Sustain.TailRadius == 92 && halo.Ring.Dots.Count == 18);
+        }
 
         [Test]
         public void TestLiveReplacementRestoresFallbackAndUnsubscribesOnDisposal()
@@ -197,6 +237,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
                     Assert.That(flick().ChildrenOfType<SticksArcMarker>().Single().DisplayedRadialOffset
                                 + SticksPlayfield.RadiusFor(StickSide.Left), Is.EqualTo(SticksPlayfield.GUIDE_RADIUS).Within(0.001));
                     Assert.That(click().ChildrenOfType<SticksSkinnedSprite>().Single().Texture, Is.SameAs(first));
+                    Assert.That(slot("sticks-click").TextureColour, Is.EqualTo(SticksClickPalette.Lighten(customRight)));
                     Assert.That((playfield().ToLocalSpace(slot("sticks-note-centre").ScreenSpaceDrawQuad.Centre)
                                  - new Vector2(SticksPlayfield.SIZE / 2)).Length, Is.EqualTo(SticksPlayfield.GUIDE_RADIUS).Within(0.001));
                     Assert.That(slot("sticks-click").DrawWidth / SticksClickHalo.SKIN_DIAMETER * SticksPlayfield.GUIDE_RADIUS,
@@ -230,12 +271,17 @@ namespace osu.Game.Rulesets.Sticks.Tests
             AddStep("use personal colours", () => playfield().UseSkinColours = false);
             AddUntilStep("personal palette restored", () => playfield().ColourFor(StickSide.Left) == personalLeft
                                                            && playfield().ColourFor(StickSide.Right) == personalRight);
+            AddStep("choose dotted arc with a custom click texture", () => playfield().ClickNoteStyle = SticksClickNoteStyle.DottedArc);
+            AddUntilStep("skin artwork still takes priority", () => click().Halo.Ring.Style == SticksClickNoteStyle.DottedArc
+                && slot("sticks-click").Texture == first && click().Halo.Ring.Parent!.Alpha == 0
+                && slot("sticks-click").TextureColour == SticksClickPalette.Lighten(personalRight));
             AddStep("switch skin while personal palette is selected", () => provider.Switch(secondSkin));
             AddUntilStep("new images replace all old images", () => slot("sticks-playfield").Texture == second
                                                                  && !slot("sticks-cursor-left").UsesSkinTexture
                                                                  && !drawable.ChildrenOfType<SticksSkinnedSprite>().Any(s => s.Texture == first));
             AddAssert("skin switch respects personal palette", () => playfield().ColourFor(StickSide.Left) == personalLeft);
-            AddAssert("missing click art falls back", () => !click().ChildrenOfType<SticksSkinnedSprite>().Single().UsesSkinTexture);
+            AddAssert("missing click art reveals selected style", () => !slot("sticks-click").UsesSkinTexture
+                && click().Halo.Ring.Parent!.Alpha == 1 && click().Halo.Ring.Dots.Count > 0);
             AddAssert("missing trail images restore built-in trails", () => drawable.ChildrenOfType<SticksCursorTrail>().All(t => !t.UsesSkinTexture));
             AddAssert("missing reversal art restores the default hidden marker", () =>
                 repeat().ChildrenOfType<SticksSliderHeadMarker>().Single().Alpha == 0);

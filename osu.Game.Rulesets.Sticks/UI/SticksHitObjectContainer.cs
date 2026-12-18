@@ -17,8 +17,8 @@ namespace osu.Game.Rulesets.Sticks.UI
                 bool xIsClick = xObject.HitObject is SticksClick;
                 bool yIsClick = yObject.HitObject is SticksClick;
 
-                // A full halo must remain behind every directional head, regardless of
-                // timestamps or insertion order. Keep ordinary ordering between halos.
+                // Keep click objects before directional heads for update and input.
+                // The playfield draws the click artwork separately behind all ribbons.
                 if (xIsClick != yIsClick)
                     return xIsClick ? -1 : 1;
 

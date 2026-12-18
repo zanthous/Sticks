@@ -6,7 +6,6 @@ using System.Linq;
 using System.Threading;
 using osu.Game.Audio;
 using osu.Game.Beatmaps;
-using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Types;
 using osu.Game.Rulesets.Sticks.Objects;
@@ -15,14 +14,324 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
 {
     public partial class SticksBeatmapConverter
     {
+        private readonly record struct EncoreAccent(SticksHitObject Note, double Beat, double Boundary, int Strength,
+                                                     bool CanReplace, bool CanLayer, bool InPhrase, bool Landing)
+        {
+            public double Time => Note.StartTime;
+        }
+
         private void applyEncoreObjects(Beatmap<SticksHitObject> converted, IBeatmap source, CancellationToken cancellationToken)
         {
-            HitObject[] originals = source.HitObjects.OrderBy(hitObject => hitObject.StartTime).ToArray();
-            var result = converted.HitObjects.ToList();
-            addEncoreClicks(result, originals, source, cancellationToken);
+            if (converted.HitObjects.Count == 0)
+                return;
+
+            // Plan against immutable snapshots. Both mods use the same attacks, and neither can
+            // remove half a chord or let an earlier substitution open up the next candidate.
+            var notes = converted.HitObjects.OrderBy(n => n.StartTime).ToArray();
+            double difficulty = float.IsFinite(source.Difficulty.OverallDifficulty) ? source.Difficulty.OverallDifficulty : 5;
+            double intensity = Math.Clamp((difficulty - 2) / 4, 0, 1);
+            var accents = encoreAccents(notes, source, difficulty, intensity, cancellationToken);
+            var removed = new HashSet<SticksHitObject>();
+            var buttons = new List<SticksClick>();
+            double last = double.NegativeInfinity;
+            double lastDouble = double.NegativeInfinity;
+            int balance = 0, run = 0;
+            StickSide lastSide = StickSide.Right;
+            int previousLength = 0;
+            double nextPhrase = double.NegativeInfinity;
+
+            for (int i = 0; i < accents.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var first = accents[i];
+                double isolatedGap = Math.Max(8000 - 4000 * intensity, first.Beat * (16 - 8 * intensity));
+                if (first.Time < nextPhrase || (!first.InPhrase && first.Time - last < isolatedGap))
+                    continue;
+
+                // Repeated downbeats in alternating streams often all land on the same
+                // stick. After two presses, prefer a nearby answer from the other hand.
+                StickSide preferred = run >= 2 || balance == 0 ? opposite(lastSide)
+                    : balance > 0 ? StickSide.Right : StickSide.Left;
+                int handBias = run >= 2 ? 6 : Math.Abs(balance) >= 2 ? 2 : 0;
+                int priority(EncoreAccent a) => a.Strength + (a.CanReplace || a.Note.Side != preferred ? handBias : 0);
+                int best = i;
+                for (int j = i + 1; j < accents.Count && accents[j].Time <= first.Time + first.Beat && accents[j].Time < first.Boundary; j++)
+                {
+                    if (accents[j].InPhrase == first.InPhrase && priority(accents[j]) > priority(accents[best]))
+                        best = j;
+                }
+                i = best;
+                first = accents[i];
+                bool chord = first.CanLayer && first.CanReplace && difficulty >= 7
+                             && (first.Landing || first.Strength >= 4) && first.Time - lastDouble >= 20 * first.Beat;
+                StickSide side = first.CanReplace ? preferred : opposite(first.Note.Side);
+                press(first, side, first.CanReplace);
+                int length = 1;
+
+                if (chord)
+                {
+                    press(first, opposite(side), false);
+                    lastDouble = first.Time;
+                    length = 2;
+                }
+                else if (first.InPhrase && !first.Landing && difficulty >= 6)
+                {
+                    int answer = findEncoreAnswer(accents, i, side, difficulty, run, previousLength);
+                    if (answer >= 0)
+                    {
+                        var second = accents[answer];
+                        StickSide response = second.CanReplace ? opposite(side) : opposite(second.Note.Side);
+                        press(second, response, second.CanReplace);
+                        length = 2;
+                        i = answer;
+
+                        if (difficulty >= 8 && response != side && previousLength != 3)
+                        {
+                            int third = findEncoreThird(accents, first, i, side);
+                            if (third >= 0)
+                            {
+                                press(accents[third], side, accents[third].CanReplace);
+                                i = third;
+                                length = 3;
+                            }
+                        }
+                    }
+                }
+
+                previousLength = length;
+                // Give a longer response room to breathe, especially after two-handed hits.
+                double rest = difficulty >= 8 ? 7 : difficulty >= 6 ? 10 : 14;
+                if (length == 3 || chord) rest += 2;
+                nextPhrase = last + (first.InPhrase ? Math.Max(1900, first.Beat * rest) : 1700);
+            }
+
+            if (AddClickHolds)
+                addDoubleEncoreHolds(buttons, notes, source, cancellationToken);
+
             // Slice conversion is temporarily disabled while its gameplay is revisited.
             converted.HitObjects.Clear();
-            converted.HitObjects.AddRange(result.OrderBy(hitObject => hitObject.StartTime).ThenBy(hitObject => hitObject.Side));
+            converted.HitObjects.AddRange(notes.Where(n => !removed.Contains(n)).Concat(buttons).OrderBy(n => n.StartTime).ThenBy(n => n.Side));
+
+            void press(EncoreAccent accent, StickSide hand, bool replace)
+            {
+                // A layered click shares the existing note's sound. Only transfer samples
+                // when replacing the source flick, including the first half of a double.
+                var button = new SticksClick { StartTime = accent.Time, Side = hand };
+                if (replace)
+                {
+                    removed.Add(accent.Note);
+                    button.Samples = cloneSamples(accent.Note.Samples);
+                }
+                buttons.Add(button);
+                balance += hand == StickSide.Left ? 1 : -1;
+                run = hand == lastSide ? run + 1 : 1;
+                lastSide = hand;
+                last = accent.Time;
+            }
+
+            static StickSide opposite(StickSide hand) => hand == StickSide.Left ? StickSide.Right : StickSide.Left;
+        }
+
+        // Answer on a real source attack, preferably with the opposite hand on an
+        // offbeat. An unsnapped response needs an accent in the map to justify it.
+        private static int findEncoreAnswer(List<EncoreAccent> accents, int start, StickSide side, double difficulty, int run, int previousLength)
+        {
+            var first = accents[start];
+            int answer = -1, bestScore = 0;
+            for (int j = start + 1; j < accents.Count && j <= start + 12; j++)
+            {
+                var next = accents[j];
+                double gap = next.Time - first.Time;
+                if (gap > Math.Min(800, first.Beat * 1.55) || next.Time >= first.Boundary)
+                    break;
+                if (!next.InPhrase || gap < (difficulty >= 8 ? 155 : 205))
+                    continue;
+
+                double beats = gap / first.Beat;
+                bool offbeat = Math.Abs(beats - Math.Round(beats)) > 0.08;
+                bool pulse = Math.Abs(beats * 2 - Math.Round(beats * 2)) < 0.06
+                             || Math.Abs(beats * 3 - Math.Round(beats * 3)) < 0.06;
+                if (!pulse && next.Strength < 3)
+                    continue;
+                bool alternate = next.CanReplace || next.Note.Side == side;
+                if (!alternate && (gap < 285 || run >= 2))
+                    continue;
+
+                int score = next.Strength + (alternate ? 3 : 0) + (offbeat ? 2 : 0) + (next.CanReplace ? 2 : 0);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    answer = j;
+                }
+            }
+
+            if (first.Strength < 3 && ((previousLength == 2 && bestScore < 7) || (difficulty < 8 && bestScore < 6)))
+                return -1;
+            return answer;
+        }
+
+        // Only extend an alternating pair if the third attack continues the same
+        // pulse. At least one of the three presses must stand on its own.
+        private static int findEncoreThird(List<EncoreAccent> accents, EncoreAccent first, int answer, StickSide side)
+        {
+            var second = accents[answer];
+            double interval = second.Time - first.Time;
+            if (second.Landing || interval > first.Beat * 0.8)
+                return -1;
+
+            for (int j = answer + 1; j < accents.Count && j <= answer + 8; j++)
+            {
+                var third = accents[j];
+                double error = third.Time - second.Time - interval;
+                if (error > 6 || third.Time >= first.Boundary)
+                    break;
+                if (error < -6 || !third.InPhrase)
+                    continue;
+                if (third.CanReplace || (third.Note.Side != side && (first.CanReplace || second.CanReplace)))
+                    return j;
+            }
+            return -1;
+        }
+
+        private List<EncoreAccent> encoreAccents(SticksHitObject[] notes, IBeatmap source, double difficulty,
+                                                 double intensity, CancellationToken cancellationToken)
+        {
+            var accents = new List<EncoreAccent>();
+            var groups = source.HitObjects.GroupBy(n => n.StartTime).OrderBy(g => g.Key).ToArray();
+            var breaks = source.Breaks.OrderBy(b => b.StartTime).ToArray();
+            var timings = source.ControlPointInfo.TimingPoints;
+            int nextBreak = 0, nextTiming = 0, index = 0;
+            double sourceEnd = double.NegativeInfinity, convertedEnd = double.NegativeInfinity;
+            for (int i = 0; i < groups.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var group = groups[i];
+                double time = group.Key;
+                double previousSourceEnd = sourceEnd;
+                sourceEnd = Math.Max(sourceEnd, group.Max(n => n.GetEndTime()));
+                while (index < notes.Length && notes[index].StartTime < time - 0.01)
+                    convertedEnd = Math.Max(convertedEnd, notes[index++].GetEndTime());
+                while (nextBreak < breaks.Length && breaks[nextBreak].EndTime <= time) nextBreak++;
+                while (nextTiming < timings.Count && timings[nextTiming].Time <= time) nextTiming++;
+                double boundary = Math.Min(nextBreak < breaks.Length ? breaks[nextBreak].StartTime : double.PositiveInfinity,
+                    nextTiming < timings.Count ? timings[nextTiming].Time : double.PositiveInfinity);
+                if (time >= boundary || group.Count() != 1 || index == notes.Length || Math.Abs(notes[index].StartTime - time) >= 0.01
+                    || index + 1 < notes.Length && notes[index + 1].StartTime - time < 0.01)
+                    continue;
+
+                HitObject original = group.First();
+                if (isNativeHoldSource(original)) continue;
+                var note = notes[index];
+                var timing = source.ControlPointInfo.TimingPointAt(time);
+                double beat = validBeatLength(timing.BeatLength);
+                double position = (time - timing.Time) / beat;
+                bool onBeat = Math.Abs(position - Math.Round(position)) < 0.055;
+                bool downbeat = onBeat && (long)Math.Round(position) % timing.TimeSignature.Numerator == 0;
+                var samples = original is IHasRepeats { NodeSamples.Count: > 0 } slider ? slider.NodeSamples[0] : original.Samples;
+                bool accent = samples.Any(s => s.Name is HitSampleInfo.HIT_CLAP or HitSampleInfo.HIT_FINISH);
+                bool combo = original is IHasCombo { NewCombo: true };
+                double before = i > 0 ? time - groups[i - 1].Key : double.PositiveInfinity;
+                double after = i + 1 < groups.Length ? groups[i + 1].Key - time : double.PositiveInfinity;
+                double minimumGap = Math.Max(500 - 350 * intensity, beat * (1 - 0.55 * intensity));
+                double tailGap = time - Math.Max(previousSourceEnd, convertedEnd);
+                // Require a locally active phrase. OD alone must not turn sparse maps into
+                // constant doubles. Keep fast directional runs intact and accent across hands.
+                bool phrase = (difficulty >= 6 || difficulty >= 5 && Math.Min(before, after) <= beat * 0.35) && groups.Length >= 5
+                              && Math.Min(before, after) <= beat * 1.05
+                              && groups[Math.Min(groups.Length - 1, i + 2)].Key - groups[Math.Max(0, i - 2)].Key <= beat * 5;
+                if (phrase && difficulty >= 7)
+                    minimumGap = Math.Max(120, beat * 0.43);
+                bool replace = note is SticksFlick && !hasDuration(original) && before >= minimumGap && after >= minimumGap
+                               && tailGap >= Math.Max(200 - 80 * intensity, beat * (0.5 - 0.25 * intensity))
+                               && (index == 0 || time - notes[index - 1].StartTime >= minimumGap)
+                               && (index + 1 == notes.Length || notes[index + 1].StartTime - time >= minimumGap);
+                bool layer = phrase && !SoloConversion && canIntroduceCoordination(time) && tailGap >= 50
+                             && note is SticksFlick or SticksSlider;
+                if (!replace && !layer) continue;
+
+                bool landing = phrase && after >= beat * 1.4 && before <= beat * 1.05;
+                int strength = (accent ? 3 : 0) + (downbeat ? 2 : onBeat && phrase ? 1 : 0) + (combo ? 1 : 0)
+                               + (landing ? 2 : 0) + (phrase && replace ? 1 : 0);
+                accents.Add(new EncoreAccent(note, beat, boundary, strength, replace, layer, phrase, landing));
+            }
+            return accents;
+        }
+
+        private void addDoubleEncoreHolds(List<SticksClick> buttons, SticksHitObject[] notes, IBeatmap source, CancellationToken cancellationToken)
+        {
+            double end = notes.Max(n => n.GetEndTime());
+            double[] boundaries = source.Breaks.Select(b => b.StartTime).Concat(source.ControlPointInfo.TimingPoints.Select(t => t.Time))
+                .Append(end).Distinct().OrderBy(t => t).ToArray();
+            var nextPress = new double[buttons.Count];
+            var byHand = new[] { end + 120, end + 120 };
+            for (int i = buttons.Count - 1; i >= 0; i--)
+            {
+                var button = buttons[i];
+                nextPress[i] = byHand[(int)button.Side] - 120;
+                byHand[(int)button.Side] = button.StartTime;
+            }
+
+            int index = 0;
+            double nextHold = double.NegativeInfinity;
+            bool leaveTap = false;
+            for (int i = 0; i < buttons.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int start = i;
+                var button = buttons[start];
+                double time = button.StartTime;
+                // Treat a double as one gesture. Both buttons release together, and only
+                // when the following space can accommodate the shared tail.
+                bool chord = i + 1 < buttons.Count && buttons[i + 1].StartTime == time;
+                if (chord) i++;
+                if (time < nextHold || leaveTap)
+                {
+                    leaveTap = false;
+                    continue;
+                }
+                while (index < notes.Length && notes[index].StartTime < time - 0.01) index++;
+                double beat = validBeatLength(source.ControlPointInfo.TimingPointAt(time).BeatLength);
+                int b = Array.BinarySearch(boundaries, time);
+                if (b < 0) b = ~b;
+                else b++;
+                double limit = Math.Min(Math.Min(nextPress[start], nextPress[i]), b < boundaries.Length ? boundaries[b] : end);
+                if (index + 1 < notes.Length)
+                {
+                    var next = notes[index + 1];
+                    if (chord && next is SticksFlick && index + 2 < notes.Length)
+                    {
+                        // At most one ordinary flick under a two-button hold. A double
+                        // or a slider needs both hands free before it starts.
+                        limit = Math.Min(limit, notes[index + 2].StartTime - 60);
+                    }
+                    else if (chord || SoloConversion || !canIntroduceCoordination(time))
+                        limit = Math.Min(limit, next.StartTime - 60);
+                }
+
+                // If the opposite hand answers, aim half a beat beyond it. Keep a clear
+                // release before the next press on this hand or any phrase boundary.
+                double beats = chord ? 1 : 2;
+                if (!chord && i + 1 < buttons.Count && buttons[i + 1].Side != button.Side)
+                {
+                    double answer = (buttons[i + 1].StartTime - time) / beat;
+                    if (answer is > 0 and < 1.7)
+                        beats = Math.Round(answer * 2) / 2 + 0.5;
+                }
+                double duration = Math.Min(beats, Math.Floor((limit - time) / beat * 2) / 2) * beat;
+                if (index < notes.Length && notes[index] is SticksSlider slider)
+                    duration = Math.Min(duration, slider.Duration);
+                if (duration < 225)
+                    continue;
+                for (int j = start; j <= i; j++)
+                {
+                    buttons[j] = new SticksClickHold
+                    {
+                        StartTime = time, Side = buttons[j].Side, Duration = duration, Samples = buttons[j].Samples,
+                    };
+                }
+                leaveTap = true;
+                nextHold = time + Math.Max(2500, 11 * beat);
+            }
         }
 
         /// <summary>
@@ -138,113 +447,6 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
                 }
                 return count;
             }
-        }
-
-        private void addEncoreClicks(List<SticksHitObject> converted, HitObject[] originals, IBeatmap source,
-                                     CancellationToken cancellationToken)
-        {
-            double lastClickTime = double.NegativeInfinity;
-            var lastClickBySide = new[] { double.NegativeInfinity, double.NegativeInfinity };
-            IGrouping<double, HitObject>[] groups = originals.GroupBy(hitObject => hitObject.StartTime).ToArray();
-            SticksHitObject[] directionalObjects = converted.ToArray();
-            var previousSourceEndTimes = new double[groups.Length];
-            double latestSourceEndTime = double.NegativeInfinity;
-
-            for (int index = 0; index < groups.Length; index++)
-            {
-                previousSourceEndTimes[index] = latestSourceEndTime;
-                latestSourceEndTime = Math.Max(latestSourceEndTime, groups[index].Max(hitObject => hitObject.GetEndTime()));
-            }
-
-            // Keep beginner clicks isolated, but reach half-beat spacing on ordinary
-            // hard maps. Check note starts and slider releases separately: ending a
-            // sustain does not need the same preparation time as another note head.
-            double difficulty = source.Difficulty.OverallDifficulty;
-            double intensity = Math.Clamp(((double.IsFinite(difficulty) ? difficulty : 5) - 2) / 4, 0, 1);
-            double minimumGapMilliseconds = 500 - 350 * intensity;
-            // Leave a small musical margin below a half beat at the hard end: source
-            // timestamps round to milliseconds, so a true half beat may be 171 or 172 ms.
-            double minimumGapBeats = 1 - 0.55 * intensity;
-            double minimumTailGapMilliseconds = 200 - 80 * intensity;
-            double minimumTailGapBeats = 0.5 - 0.25 * intensity;
-            double minimumClickMilliseconds = 8000 - 4000 * intensity;
-            double minimumClickBeats = 16 - 8 * intensity;
-            var candidates = new List<(SticksFlick Note, double BeatLength, int Accent)>();
-
-            for (int index = 0; index < groups.Length; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                double time = groups[index].Key;
-                if (groups[index].Count() != 1 || groups[index].First() is IHasDuration { Duration: > 0 })
-                    continue;
-
-                HitObject original = groups[index].First();
-                bool accented = original.Samples.Any(sample => sample.Name is HitSampleInfo.HIT_CLAP or HitSampleInfo.HIT_FINISH);
-
-                TimingControlPoint timing = source.ControlPointInfo.TimingPointAt(time);
-                double beatLength = validBeatLength(timing.BeatLength);
-                double beatPosition = (time - timing.Time) / beatLength;
-                long beat = (long)Math.Round(beatPosition);
-                bool downbeat = Math.Abs(beatPosition - beat) < 0.08 && ((beat % 4) + 4) % 4 == 0;
-                double previousHeadGap = index > 0 ? time - groups[index - 1].Key : double.PositiveInfinity;
-                double previousTailGap = time - previousSourceEndTimes[index];
-                double nextGap = index + 1 < groups.Length ? groups[index + 1].Key - time : double.PositiveInfinity;
-                double minimumGap = Math.Max(minimumGapMilliseconds, beatLength * minimumGapBeats);
-                double minimumTailGap = Math.Max(minimumTailGapMilliseconds, beatLength * minimumTailGapBeats);
-
-                if (previousHeadGap < minimumGap || previousTailGap < minimumTailGap || nextGap < minimumGap)
-                    continue;
-
-                SticksFlick? replacement = directionalObjects.OfType<SticksFlick>()
-                                                            .FirstOrDefault(flick => Math.Abs(flick.StartTime - time) < 0.01);
-
-                // Check both sticks, including generated accompaniment. A released
-                // slider is allowed nearby; active sustains and doubles remain intact.
-                if (replacement == null || directionalObjects.Any(hitObject => hitObject != replacement
-                    && (Math.Abs(hitObject.StartTime - time) < minimumGap
-                        || hitObject.StartTime < time && time - hitObject.GetEndTime() < minimumTailGap)))
-                    continue;
-
-                int accent = (accented ? 2 : 0) + (downbeat ? 2 : 0) + (original is IHasCombo { NewCombo: true } ? 1 : 0);
-                candidates.Add((replacement, beatLength, accent));
-            }
-
-            for (int index = 0; index < candidates.Count; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var candidate = candidates[index];
-                if (!hasClickSpacing(candidate))
-                    continue;
-
-                // Prefer a nearby musical accent, without requiring special hitsounds
-                // or a particular beat phase for a map to get any clicks at all.
-                int best = index;
-                for (int next = index + 1; next < candidates.Count
-                     && candidates[next].Note.StartTime <= candidate.Note.StartTime + candidate.BeatLength; next++)
-                {
-                    if (candidates[next].Accent > candidates[best].Accent && hasClickSpacing(candidates[next]))
-                        best = next;
-                }
-                index = best;
-                SticksFlick replacement = candidates[best].Note;
-                double time = replacement.StartTime;
-
-                // Isolated buttons can alternate hands independently of directional phrases.
-                StickSide side = lastClickBySide[0] <= lastClickBySide[1] ? StickSide.Left : StickSide.Right;
-                converted.Remove(replacement);
-
-                converted.Add(new SticksClick
-                {
-                    StartTime = time,
-                    Side = side,
-                    Samples = cloneSamples(replacement.Samples),
-                });
-                lastClickTime = time;
-                lastClickBySide[side == StickSide.Left ? 0 : 1] = time;
-            }
-
-            bool hasClickSpacing((SticksFlick Note, double BeatLength, int Accent) candidate) =>
-                candidate.Note.StartTime - lastClickTime >= Math.Max(minimumClickMilliseconds, candidate.BeatLength * minimumClickBeats);
         }
     }
 }

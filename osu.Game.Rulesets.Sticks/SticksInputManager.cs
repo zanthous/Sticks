@@ -69,5 +69,8 @@ namespace osu.Game.Rulesets.Sticks
 
         [Description("Slice tool")]
         EditorSliceTool,
+
+        [Description("Click hold tool")]
+        EditorClickHoldTool,
     }
 }

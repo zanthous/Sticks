@@ -1,0 +1,1224 @@
+<meta charset="utf-8">
+<div id="sticks-click-drafts">
+    <header class="cn-bar">
+        <div class="cn-brand">
+            <span aria-hidden="true" class="cn-logo"></span>
+            <strong>osu!sticks</strong>
+            <span>Click holds</span>
+        </div>
+        <div class="cn-transport">
+            <button type="button" class="cn-play" aria-label="Play preview" aria-pressed="false">
+                <span class="cn-play-icon" aria-hidden="true"></span><span class="cn-play-text">Play</span>
+            </button>
+            <select class="cn-speed" aria-label="Playback speed">
+                <option value="0.25">¼×</option>
+                <option value="0.5" selected>½×</option>
+                <option value="1">1×</option>
+            </select>
+            <div class="cn-track">
+                <input aria-label="Note timeline" class="cn-time" type="range" min="-825" max="450" value="-90" step="1">
+            </div>
+            <output class="cn-clock" aria-live="off">−90 ms</output>
+            <div class="cn-jump" role="group" aria-label="Pause at a moment">
+                <button type="button" data-moment="press">Press</button>
+                <button type="button" data-moment="hold">Hold</button>
+                <button type="button" data-moment="release">Release</button>
+            </div>
+        </div>
+        <div class="cn-options">
+            <select class="cn-length" aria-label="Click type and duration">
+                <option value="0">Tap</option>
+                <option value="180">Hold · 180 ms</option>
+                <option value="450" selected>Hold · 450 ms</option>
+                <option value="750">Hold · 750 ms</option>
+                <option value="1200">Hold · 1,200 ms</option>
+                <option value="1800">Hold · 1,800 ms</option>
+            </select>
+            <div class="cn-note">
+                <select aria-label="Overlapping stick note">
+                    <option value="right">Right flick</option>
+                    <option value="left">Left flick</option>
+                    <option value="slideR">Right slider</option>
+                    <option value="slideL">Left slider</option>
+                    <option value="pair">Two flicks</option>
+                    <option value="stack">Stacked flicks</option>
+                    <option value="pattern">Fast pattern</option>
+                    <option value="none">None</option>
+                </select>
+                <select class="cn-when" aria-label="Stick note timing">
+                    <option value="0">On press</option>
+                    <option value="0.5">Mid-hold</option>
+                    <option value="1">On release</option>
+                </select>
+            </div>
+            <label class="cn-rotation">Angle
+                <input class="cn-angle" type="range" min="0" max="359" step="1" value="232">
+                <output class="cn-deg">232°</output>
+            </label>
+            <label class="cn-clear">
+                <input type="checkbox" checked aria-label="Leave gaps at overlapping stick heads"><span>Gaps</span>
+            </label>
+        </div>
+    </header>
+
+    <div class="viz-carousel" aria-label="Click note designs">
+        <section data-variant="Weighted halo" data-style="weight" aria-label="Weighted halo"></section>
+        <section data-variant="Open arc" data-style="arc" aria-label="Open arc" hidden></section>
+        <section data-variant="Dotted arc" data-style="dots" aria-label="Dotted arc" hidden></section>
+        <section data-variant="Original halo" data-style="current" aria-label="Original halo" hidden></section>
+        <section data-variant="Side keys" data-style="keys" aria-label="Side keys" hidden></section>
+        <section data-variant="Twin rails" data-style="rails" aria-label="Twin rails" hidden></section>
+    </div>
+
+    <template class="cn-template">
+        <div class="cn-plate">
+            <div class="cn-heading">
+                <h2></h2>
+                <span class="cn-detail"></span>
+            </div>
+            <div class="cn-comparison">
+                <div class="cn-hero">
+                    <canvas class="cn-field" role="img" width="556" height="556"></canvas>
+                    <div class="cn-legend" aria-live="polite"></div>
+                </div>
+                <div class="cn-sides" role="group" aria-label="Click input">
+                    <button type="button" data-side="L" aria-label="Left click" aria-pressed="true">
+                        <canvas width="140" height="140" aria-hidden="true"></canvas>Left
+                    </button>
+                    <button type="button" data-side="R" aria-label="Right click" aria-pressed="false">
+                        <canvas width="140" height="140" aria-hidden="true"></canvas>Right
+                    </button>
+                    <button type="button" data-side="B" aria-label="Both clicks" aria-pressed="false">
+                        <canvas width="140" height="140" aria-hidden="true"></canvas>Both
+                    </button>
+                </div>
+            </div>
+        </div>
+    </template>
+</div>
+<style>
+    /* The playfield has the same dark backdrop in light and dark hosts. */
+    #sticks-click-drafts {
+        --cn-surface: #171a23;
+        --cn-cut: #0d0f16;
+        --cn-rule: #313541;
+        --cn-ink: #f5f6fc;
+        --cn-soft: #b6bdce;
+        --cn-control: #262a36;
+        --cn-accent: #f6bd66;
+        --cn-l: #339eff;
+        --cn-r: #ff4066;
+        --cn-b: #c05cff;
+        container-type: inline-size;
+        min-width: 0;
+    }
+    #sticks-click-drafts :is(.cn-bar, .cn-plate) {
+        color-scheme: dark;
+        color: var(--cn-ink);
+        font: 14px/1.35 "Segoe UI", system-ui, sans-serif;
+    }
+    #sticks-click-drafts, #sticks-click-drafts * { box-sizing: border-box; }
+    #sticks-click-drafts :where(.cn-bar, .cn-plate) :is(button, input, select) {
+        font: inherit;
+        color: inherit;
+        min-width: 0;
+        margin: 0;
+        cursor: pointer;
+        accent-color: var(--cn-accent);
+    }
+    #sticks-click-drafts :where(.cn-bar, .cn-plate) :is(button, select) {
+        border: 1px solid var(--cn-rule);
+        border-radius: 9px;
+        background: var(--cn-control);
+        min-height: 34px;
+        padding: 5px 11px;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    #sticks-click-drafts :where(.cn-bar, .cn-plate) :is(button, select):hover { background: #343949; }
+    #sticks-click-drafts select { padding-right: 4px; }
+    #sticks-click-drafts .cn-bar {
+        background: var(--cn-surface);
+        border-radius: 16px 16px 0 0;
+        border-bottom: 1px solid var(--cn-rule);
+        padding: 15px 20px;
+    }
+    #sticks-click-drafts .cn-brand {
+        display: none;
+        align-items: center;
+        gap: 10px;
+        color: var(--cn-soft);
+        font-size: 15px;
+    }
+    #sticks-click-drafts .cn-logo {
+        width: 25px;
+        height: 25px;
+        border: 3px solid transparent;
+        border-left-color: var(--cn-l);
+        border-right-color: var(--cn-r);
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+    }
+    #sticks-click-drafts .cn-logo::before {
+        content: "";
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--cn-ink);
+    }
+    #sticks-click-drafts .cn-brand strong { color: var(--cn-ink); letter-spacing: -.045em; font-size: 20px; }
+    #sticks-click-drafts .cn-brand span:last-child { padding-left: 12px; border-left: 1px solid var(--cn-rule); }
+    #sticks-click-drafts :where(.cn-transport, .cn-options, .cn-options label, .cn-play, .cn-note, .cn-jump) {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    #sticks-click-drafts .cn-transport { padding-right: 78px; }
+    #sticks-click-drafts .cn-note { gap: 7px; }
+    #sticks-click-drafts .cn-length { font-weight: 650; }
+    #sticks-click-drafts :is(select,button):disabled { opacity: .39; cursor: default; }
+    #sticks-click-drafts .cn-jump { gap: 3px; }
+    #sticks-click-drafts .cn-jump button { padding-inline: 9px; border-radius: 5px; border-color: transparent; }
+    #sticks-click-drafts .cn-jump button:first-child { border-radius: 9px 5px 5px 9px; }
+    #sticks-click-drafts .cn-jump button:last-child { border-radius: 5px 9px 9px 5px; }
+    #sticks-click-drafts .cn-jump [aria-current=true] {
+        color: var(--cn-accent);
+        border-color: #f6bd6666;
+        background: #3b322a;
+    }
+    #sticks-click-drafts .cn-play {
+        background: var(--cn-ink);
+        border-color: transparent;
+        color: var(--cn-cut);
+        min-width: 86px;
+        justify-content: center;
+        gap: 8px;
+    }
+    #sticks-click-drafts .cn-play:hover { background: #d8dfec; }
+    #sticks-click-drafts .cn-play-icon {
+        width: 0;
+        height: 0;
+        border: 6px solid transparent;
+        border-left: 9px solid currentColor;
+        border-right: none;
+    }
+    #sticks-click-drafts .cn-play[aria-pressed=true] .cn-play-icon {
+        width: 9px;
+        height: 12px;
+        border: solid currentColor;
+        border-width: 0 3px;
+    }
+    #sticks-click-drafts input[type=range] { flex: 1 1 50px; width: 100%; min-width: 46px; height: 32px; }
+    #sticks-click-drafts output { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+    #sticks-click-drafts .cn-clock { color: var(--cn-accent); font-weight: 600; font-size: 13px; min-width: 85px; text-align: center; }
+    #sticks-click-drafts .cn-track { flex: 1; min-width: 85px; position: relative; display: flex; align-items: center; }
+    #sticks-click-drafts .cn-track::before {
+        content: "";
+        position: absolute;
+        left: 8px; right: 8px;
+        height: 6px;
+        border-radius: 9px;
+        pointer-events: none;
+        background: linear-gradient(to right, #52586b var(--press), var(--cn-accent) var(--press), var(--cn-accent) calc(var(--press) + 2px), var(--hand) calc(var(--press) + 2px));
+    }
+    #sticks-click-drafts .cn-time {
+        background: transparent;
+        appearance: none;
+        position: relative;
+        margin: 0;
+    }
+    #sticks-click-drafts .cn-time::-webkit-slider-thumb {
+        appearance: none;
+        width: 16px; height: 16px;
+        border-radius: 50%;
+        background: var(--cn-ink);
+        box-shadow: 0 0 0 2px #13151db3;
+    }
+    #sticks-click-drafts .cn-time::-moz-range-thumb {
+        width: 16px; height: 16px; border: none;
+        background: var(--cn-ink); box-shadow: 0 0 0 2px #13151db3;
+    }
+    #sticks-click-drafts .cn-options {
+        margin-top: 12px;
+        font-size: 13px;
+        color: var(--cn-soft);
+        justify-content: space-between;
+        gap: 15px;
+    }
+    #sticks-click-drafts .cn-options select, #sticks-click-drafts .cn-deg { color: var(--cn-ink); }
+    #sticks-click-drafts .cn-deg { min-width: 31px; }
+    #sticks-click-drafts .cn-rotation { flex: 1; min-width: 0; }
+    #sticks-click-drafts :is(.cn-rotation,.cn-clear):has(:disabled) { opacity: .48; }
+    #sticks-click-drafts .cn-clear { cursor: pointer; }
+    #sticks-click-drafts input[type=checkbox] { width: 16px; height: 16px; }
+    #sticks-click-drafts .cn-plate {
+        background: var(--cn-surface);
+        border-radius: 0 0 16px 16px;
+        padding: 18px 20px 20px;
+        container-type: inline-size;
+    }
+    #sticks-click-drafts .cn-heading {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        margin: 0 0 14px;
+    }
+    #sticks-click-drafts .cn-heading h2 {
+        margin: 0;
+        color: var(--cn-ink);
+        font: 650 21px/1.25 "Segoe UI", system-ui, sans-serif;
+        letter-spacing: -.025em;
+    }
+    #sticks-click-drafts .cn-detail { font-size: 13px; color: var(--cn-soft); }
+    #sticks-click-drafts .cn-comparison {
+        display: grid;
+        grid-template-columns: minmax(0,1fr) 29%;
+        gap: 12px;
+    }
+    #sticks-click-drafts .cn-hero {
+        border-radius: 12px;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(ellipse at 48% 45%, #262d3c, #13161f 70%, #11131b);
+    }
+    #sticks-click-drafts canvas { display: block; aspect-ratio: 1; height: auto; }
+    #sticks-click-drafts .cn-field { width: min(100%, 450px); touch-action: none; cursor: crosshair; }
+    #sticks-click-drafts .cn-legend {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        min-height: 30px;
+        padding: 0 8px 13px;
+        color: var(--cn-soft);
+        font-size: 13px;
+    }
+    #sticks-click-drafts .cn-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    #sticks-click-drafts .cn-legend span::before {
+        content: "";
+        width: 15px;
+        height: 7px;
+        border-radius: 5px;
+        border: 2px solid var(--cn-dot);
+        box-sizing: border-box;
+    }
+    #sticks-click-drafts .cn-legend [data-kind=solid]::before { background: var(--cn-dot); }
+    #sticks-click-drafts .cn-legend [data-kind=stick]::before { border-radius: 1px; width: 8px; height: 8px; background: var(--cn-dot); }
+    #sticks-click-drafts .cn-sides {
+        display: grid;
+        grid-template-rows: repeat(3, minmax(0,1fr));
+        gap: 9px;
+    }
+    #sticks-click-drafts .cn-sides button {
+        display: flex;
+        position: relative;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 5px;
+        background: var(--cn-cut);
+        color: var(--cn-soft);
+        border: 1px solid transparent;
+        padding: 4px;
+        border-radius: 12px;
+        font-size: 14px;
+    }
+    #sticks-click-drafts [data-side=L] { --cn-side: var(--cn-l); }
+    #sticks-click-drafts [data-side=R] { --cn-side: var(--cn-r); }
+    #sticks-click-drafts [data-side=B] { --cn-side: var(--cn-b); }
+    #sticks-click-drafts .cn-sides button:hover { background: #1d2330; }
+    #sticks-click-drafts .cn-sides button[aria-pressed=true] {
+        background: color-mix(in srgb, var(--cn-side) 9%, var(--cn-cut));
+        color: var(--cn-ink);
+        border-color: color-mix(in srgb, var(--cn-side) 60%, var(--cn-cut));
+    }
+    #sticks-click-drafts .cn-sides button[aria-pressed=true]::after {
+        content: "";
+        position: absolute;
+        top: 9px;
+        right: 10px;
+        width: 6px;
+        height: 11px;
+        border: solid var(--cn-ink);
+        border-width: 0 2px 2px 0;
+        transform: rotate(45deg);
+    }
+    #sticks-click-drafts .cn-sides canvas { width: min(68%, 138px); }
+    @container (max-width: 640px) {
+        #sticks-click-drafts .cn-sides button { flex-direction: column; gap: 0; justify-content: center; font-size: 12px; }
+        #sticks-click-drafts .cn-sides canvas { width: min(21cqw, 124px); }
+        #sticks-click-drafts .cn-options { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 12px; }
+        #sticks-click-drafts .cn-rotation { grid-area: 2/1/3/-1; }
+        #sticks-click-drafts .cn-transport { display: grid; grid-template-columns: auto auto 1fr; gap: 5px 10px; padding-right: 0; }
+        #sticks-click-drafts .cn-track { grid-area: 2/1/3/-1; }
+        #sticks-click-drafts .cn-clock { grid-area: 1/3; justify-self: end; }
+        #sticks-click-drafts .cn-jump { grid-area: 3/1/4/-1; }
+        #sticks-click-drafts .cn-jump button { flex: 1; }
+    }
+    @container (max-width: 485px) {
+        #sticks-click-drafts .cn-plate, #sticks-click-drafts .cn-bar { padding: 12px; }
+        #sticks-click-drafts .cn-heading { flex-direction: column; margin-bottom: 10px; }
+        #sticks-click-drafts .cn-heading h2 { font-size: 19px; }
+        #sticks-click-drafts .cn-comparison { grid-template-columns: minmax(0,1fr); gap: 8px; }
+        #sticks-click-drafts .cn-sides { grid-template-columns: repeat(3,minmax(0,1fr)); grid-template-rows: auto; gap: 6px; }
+        #sticks-click-drafts .cn-sides button { padding: 4px 0 8px; }
+        #sticks-click-drafts .cn-sides canvas { width: min(92%,116px); }
+        #sticks-click-drafts .cn-sides button[aria-pressed=true]::after { top: 7px; right: 8px; }
+        #sticks-click-drafts .cn-options { margin-top: 8px; grid-template-columns: 1fr auto; }
+        #sticks-click-drafts .cn-options label { gap: 6px; }
+        #sticks-click-drafts .cn-rotation { grid-row: 3; }
+        #sticks-click-drafts .cn-note { grid-area: 2/1/3/-1; }
+        #sticks-click-drafts .cn-note select { flex: 1; }
+        #sticks-click-drafts .cn-legend { gap: 5px 10px; font-size: 12px; }
+        #sticks-click-drafts .cn-clear { justify-self: end; }
+    }
+    @media (pointer: coarse) {
+        #sticks-click-drafts :where(.cn-bar, .cn-plate) :is(button, select, input[type=range], .cn-clear) { min-height: 44px; }
+    }
+
+    /* Open directly in a browser for a synchronized comparison sheet. */
+    body:has(> #sticks-click-drafts.cn-sheet) { margin: 0; background: #0e1017; }
+    #sticks-click-drafts.cn-sheet { margin: 0 auto; max-width: 1550px; padding: clamp(8px, 2vw, 28px); }
+    #sticks-click-drafts.cn-sheet .cn-brand { display: flex; grid-row: span 2; }
+    #sticks-click-drafts.cn-sheet .cn-bar {
+        display: grid;
+        grid-template-columns: auto minmax(0, 810px);
+        justify-content: space-between;
+        gap: 0 25px;
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        border-radius: 14px;
+        margin-bottom: 16px;
+        box-shadow: 0 3px 12px #08091166;
+    }
+    #sticks-click-drafts.cn-sheet .cn-transport { padding-right: 0; }
+    #sticks-click-drafts:not(.cn-sheet) .cn-transport { padding-top: 6px; }
+    #sticks-click-drafts.cn-sheet .cn-options { margin-top: 4px; }
+    #sticks-click-drafts.cn-sheet .cn-plate { border-radius: 16px; }
+    #sticks-click-drafts .cn-gallery { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+    @container (max-width: 990px) {
+        #sticks-click-drafts .cn-gallery { grid-template-columns: minmax(0,1fr); }
+        #sticks-click-drafts.cn-sheet .cn-bar { display: block; }
+        #sticks-click-drafts.cn-sheet .cn-brand { display: none; }
+    }
+    @container (max-width: 640px) {
+        #sticks-click-drafts.cn-sheet .cn-bar { position: static; }
+        #sticks-click-drafts:not(.cn-sheet) .cn-clock { justify-self: start; min-width: 0; }
+    }
+    @container (max-width: 400px) {
+        #sticks-click-drafts:not(.cn-sheet) .cn-clock { grid-area: 2/3; justify-self: end; }
+        #sticks-click-drafts:not(.cn-sheet) .cn-track { grid-area: 2/1/3/3; }
+    }
+</style>
+<script>
+(() => {
+    "use strict";
+    const root = document.getElementById("sticks-click-drafts");
+    const find = selector => root.querySelector(selector);
+    const sections = [...root.querySelectorAll("[data-style]")];
+    const standalone = window.top === window && !window.openai;
+    if (standalone) {
+        document.title = "Click holds · osu!sticks";
+        const viewport = document.createElement("meta");
+        viewport.name = "viewport";
+        viewport.content = "width=device-width, initial-scale=1";
+        document.head.append(viewport);
+        root.classList.add("cn-sheet");
+        sections[0].parentElement.className = "cn-gallery";
+        for (const s of sections) s.hidden = false;
+    }
+
+    // Playfield units, cropped to the active part of the 640-square scene.
+    // AR 7.5, CS 4, flat perspective. Both strokes arrive on the same radius.
+    const guide = 230, view = 556, travel = 825, span = 27.5, rad = Math.PI / 180;
+    const css = getComputedStyle(root);
+    const ink = { L: css.getPropertyValue("--cn-l").trim(), R: css.getPropertyValue("--cn-r").trim(),
+                  B: css.getPropertyValue("--cn-b").trim(), white: "#ffffff", dark: "#0a0c12" };
+    const state = { side: "L", time: -90, duration: location.hash === "#tap" ? 0 : 450,
+                    note: "right", when: 0, angle: 232, gap: true, speed: .5 };
+    const values = {
+        arc:    { sweep: 204, width: 6 },
+        weight: { width: 14 },
+        keys:   { width: 4.5, size: 46 },
+        rails:  { sweep: 164, offset: 8 },
+        dots:   { width: 13 },
+        current: {}
+    };
+    const details = {
+        arc: v => v.sweep + "° sweep · Round ends",
+        weight: v => "Full circle · " + v.width + " px at the side",
+        keys: v => "Full circle · " + v.size + " px buttons",
+        rails: v => v.sweep + "° sweep · Timing line between rails",
+        dots: () => "21 dots · 200° sweep",
+        current: () => "Full circle · 5 px · No gaps"
+    };
+    const holdDetails = {
+        weight: "Tapered fan",
+        arc: "Closed band for both hands",
+        dots: "Hollow dots on fine trails",
+        current: "Continuous band",
+        keys: "Extended keycaps",
+        rails: "Paired tracks"
+    };
+    const handName = { L: "Left", R: "Right", B: "Both" };
+    const controls = {
+        time: find(".cn-time"), clock: find(".cn-clock"), speed: find(".cn-speed"),
+        play: find(".cn-play"), length: find(".cn-length"), angle: find(".cn-angle"),
+        degrees: find(".cn-deg"), note: find(".cn-note select"), gap: find(".cn-clear input"),
+        when: find(".cn-when"), moments: [...root.querySelectorAll("[data-moment]")]
+    };
+    const panels = sections.map(section => {
+        section.append(find(".cn-template").content.cloneNode(true));
+        const label = section.dataset.variant;
+        const style = section.dataset.style;
+        section.querySelector("h2").textContent = label;
+        return {
+            section, label, style, params: values[style],
+            detail: section.querySelector(".cn-detail"), legend: section.querySelector(".cn-legend"),
+            field: section.querySelector(".cn-field"), sides: [...section.querySelectorAll("[data-side]")]
+        };
+    });
+
+    const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+    const wrap = a => ((a % 360) + 360) % 360;
+    const distance = (a, b) => Math.abs(wrap(a - b + 180) - 180);
+    const opposite = side => side === "L" ? "R" : "L";
+    const x = (radius, angle) => radius * Math.cos(rad * angle);
+    const y = (radius, angle) => radius * Math.sin(rad * angle);
+    const radiusAt = (offset, time = state.time) => guide * clamp(1 + (time - offset) / travel, 0, 1);
+    const handsFor = side => side === "B" ? ["L", "R"] : [side];
+    const centreOf = hand => hand === "L" ? 180 : 0;
+    const atMoment = moment => moment === "press" ? 0 : moment === "hold" ? state.duration / 2 : state.duration;
+
+    function surface(canvas) {
+        const size = canvas.getBoundingClientRect().width;
+        if (!size) return null;
+        const pixels = Math.max(1, Math.round(size * clamp(devicePixelRatio || 1, 1.5, 3)));
+        if (canvas.width !== pixels || canvas.height !== pixels) canvas.width = canvas.height = pixels;
+        const ctx = canvas.getContext("2d");
+        const scale = pixels / view;
+        ctx.setTransform(scale, 0, 0, scale, pixels / 2, pixels / 2);
+        ctx.clearRect(-view / 2, -view / 2, view, view);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        return ctx;
+    }
+
+    function arc(ctx, radius, start, end, colour, width) {
+        if (end <= start || radius <= 0) return;
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, start * rad, end * rad);
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = width;
+        ctx.stroke();
+    }
+
+    function disc(ctx, cx, cy, radius, colour) {
+        ctx.fillStyle = colour;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    function line(ctx, angle, radius, halfLength, colour, width) {
+        ctx.beginPath();
+        ctx.moveTo(x(radius - halfLength, angle), y(radius - halfLength, angle));
+        ctx.lineTo(x(radius + halfLength, angle), y(radius + halfLength, angle));
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = width;
+        ctx.stroke();
+    }
+
+    // Remove only the angular footprint of co-timed heads plus breathing room.
+    // Split ranges across the 0° seam. Never shift a note ahead of the beat.
+    function segments(start, end, heads, radius, thickness) {
+        let parts = [[start, end]];
+        if (!state.gap) return parts;
+        const pad = Math.min(32, (8 + thickness / 2) / (Math.max(1, radius) * rad));
+        const margin = span / 2 + pad;
+        for (const head of heads) {
+            const first = start + wrap(head.angle - start);
+            for (const a of [first - 360, first, first + 360]) {
+                if (a + margin <= start || a - margin >= end) continue;
+                const next = [];
+                for (const [u, v] of parts) {
+                    if (u < a - margin) next.push([u, Math.min(v, a - margin)]);
+                    if (v > a + margin) next.push([Math.max(u, a + margin), v]);
+                }
+                parts = next;
+            }
+        }
+        return parts;
+    }
+
+    function band(ctx, r, mid, sweep, colour, width, heads, clearance = width) {
+        for (const [a, b] of segments(mid - sweep / 2, mid + sweep / 2, heads, r, clearance)) {
+            if ((b - a) * rad * r > .5) arc(ctx, r, a, b, colour, width);
+        }
+    }
+
+    function openArc(ctx, r, side, heads, v) {
+        band(ctx, r, side === "L" ? 180 : 0, side === "B" ? 360 : v.sweep, ink[side], v.width, heads);
+    }
+
+    function weighted(ctx, r, side, heads, v) {
+        const colour = side === "B" ? ink.B : ctx.createLinearGradient(-r, 0, r, 0);
+        if (side !== "B") {
+            const strong = side === "L" ? 0 : 1;
+            colour.addColorStop(strong, ink[side]);
+            colour.addColorStop(.4 + .2 * strong, ink[side] + "ed");
+            colour.addColorStop(1 - strong, ink[side] + "55");
+        }
+        const widthAt = a => {
+            const c = Math.cos(a * rad);
+            const bias = side === "B" ? Math.abs(c) : (side === "L" ? -c : c);
+            return Math.min(r, 1.3 + (v.width / 2 - 1.3) * Math.pow(Math.max(0, bias * .8 + .2), 1.6));
+        };
+        for (const [lo, hi] of segments(-90, 270, heads, r, v.width)) {
+            const n = Math.ceil(hi - lo);
+            ctx.beginPath();
+            for (let i = 0; i <= n; ++i) {
+                const a = lo + (hi - lo) * i / n, d = r + widthAt(a);
+                ctx.lineTo(x(d, a), y(d, a));
+            }
+            for (let i = n; i >= 0; --i) {
+                const a = lo + (hi - lo) * i / n, d = r - widthAt(a);
+                ctx.lineTo(x(d, a), y(d, a));
+            }
+            ctx.closePath();
+            ctx.fillStyle = colour;
+            ctx.fill();
+            for (const a of [lo, hi]) disc(ctx, x(r, a), y(r, a), widthAt(a), colour);
+        }
+    }
+
+    function keycap(ctx, r, side, v, colour, room) {
+        // On very short holds the label must fit ahead of the release marker.
+        const k = Math.min(v.size / 46, r / 90, (room - 8) / 61);
+        if (k <= .12) return;
+        ctx.save();
+        ctx.globalAlpha *= Math.min(1, (k - .12) / .3);
+        ctx.translate((side === "L" ? -1 : 1) * (r - 38 * k), 0);
+        ctx.scale(k, k);
+        ctx.beginPath();
+        ctx.roundRect(-23, -17, 46, 34, side === "L" ? [16, 8, 8, 16] : [8, 16, 16, 8]);
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = ink.dark;
+        ctx.stroke();
+        ctx.fillStyle = colour;
+        ctx.fill();
+        // Draw the legends as paths so small button faces do not depend on font metrics.
+        ctx.beginPath();
+        if (side === "L") {
+            ctx.moveTo(-4.4, -7.4);
+            ctx.lineTo(-4.4, 7.4);
+            ctx.lineTo(5.3, 7.4);
+        } else {
+            ctx.moveTo(-5, 7.4);
+            ctx.lineTo(-5, -7.4);
+            ctx.lineTo(.8, -7.4);
+            ctx.bezierCurveTo(8, -7.4, 8, 1.5, .8, 1.5);
+            ctx.lineTo(-5, 1.5);
+            ctx.moveTo(1.2, 1.5);
+            ctx.lineTo(6, 7.6);
+        }
+        ctx.strokeStyle = ink.dark;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function eachDot(r, side, heads, v, visit) {
+        for (let a = 0; a < 360; a += 10) {
+            if (side !== "B" && distance(a, centreOf(side)) > 100) continue;
+            const diameter = Math.min(.112 * r, v.width * (.45 + .55 * Math.abs(Math.cos(a * rad))));
+            const margin = span / 2 + (8 + diameter / 2) / (Math.max(1, r) * rad);
+            if (state.gap && heads.some(h => distance(h.angle, a) < margin)) continue;
+            visit(a, diameter / 2);
+        }
+    }
+
+    function click(ctx, panel, r, side, heads, room = Infinity) {
+        const v = panel.params;
+        if (r < 1) return;
+        ctx.save();
+        ctx.globalAlpha *= Math.min(1, r / 18);
+        switch (panel.style) {
+            case "arc":
+                openArc(ctx, r, side, heads, v);
+                break;
+            case "weight":
+                weighted(ctx, r, side, heads, v);
+                break;
+            case "keys":
+                band(ctx, r, 180, 360, ink[side], v.width, heads);
+                if (side !== "R") keycap(ctx, r, "L", v, ink[side], room);
+                if (side !== "L") keycap(ctx, r, "R", v, ink[side], room);
+                break;
+            case "rails": {
+                const offset = Math.min(r * .13, v.offset);
+                for (const hand of side === "B" ? ["L", "R"] : [side]) {
+                    const mid = hand === "L" ? 180 : 0;
+                    band(ctx, r + offset, mid, v.sweep, ink[side], 4, heads);
+                    band(ctx, r - offset, mid, v.sweep - 24, ink[side], 4, heads);
+                }
+                break;
+            }
+            case "dots":
+                eachDot(r, side, heads, v, (a, size) => disc(ctx, x(r, a), y(r, a), size, ink[side]));
+                break;
+            case "current":
+                arc(ctx, r, 0, 360, ink[side], Math.min(r, 5));
+                break;
+        }
+        ctx.restore();
+    }
+
+    // Both ends use the click's approach speed. The press stops at the guide,
+    // while the release keeps approaching, including on holds longer than the AR.
+    function sector(ctx, lo, hi, mid, inside, outside, fill, rail) {
+        const a = mid - outside, b = mid + outside;
+        const u = mid - inside, v = mid + inside;
+        ctx.beginPath();
+        ctx.arc(0, 0, hi, a * rad, b * rad);
+        if (lo > 0) ctx.arc(0, 0, lo, v * rad, u * rad, true);
+        else ctx.lineTo(0, 0);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+        if (!rail || outside >= 180) return;
+        ctx.strokeStyle = rail;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (const [start, end] of [[u, a], [v, b]]) {
+            ctx.moveTo(x(lo, start), y(lo, start));
+            ctx.lineTo(x(hi, end), y(hi, end));
+        }
+        ctx.stroke();
+    }
+
+    function sustain(ctx, panel, lo, hi, side) {
+        if (hi - lo < 1 || hi < 2) return;
+        const colour = ink[side], v = panel.params;
+        const wash = (inner, outer) => {
+            const g = ctx.createRadialGradient(0, 0, lo, 0, 0, hi);
+            g.addColorStop(0, colour + inner);
+            g.addColorStop(1, colour + outer);
+            return g;
+        };
+        ctx.save();
+        ctx.globalAlpha *= Math.min(1, hi / 18, (hi - lo) / 9);
+        if (panel.style === "current") {
+            sector(ctx, lo, hi, 0, 180, 180, wash("17", "38"));
+        } else if (panel.style === "arc" && side === "B") {
+            sector(ctx, lo, hi, 0, 180, 180, wash("20", "4d"));
+        } else if (panel.style === "dots") {
+            // Every hollow bead stays on the same spoke as its solid press dot.
+            const fill = wash("27", "8e");
+            eachDot(hi, side, [], v, (a, size) => {
+                const end = Math.min(size * .48, lo * .026);
+                ctx.save();
+                ctx.rotate(a * rad);
+                ctx.beginPath();
+                ctx.moveTo(lo, -end);
+                ctx.lineTo(hi, -size * .82);
+                ctx.lineTo(hi, size * .82);
+                ctx.lineTo(lo, end);
+                ctx.closePath();
+                ctx.fillStyle = fill;
+                ctx.fill();
+                ctx.restore();
+            });
+        } else {
+            for (const hand of handsFor(side)) {
+                const mid = centreOf(hand);
+                switch (panel.style) {
+                    case "weight":
+                        sector(ctx, lo, hi, mid, 36, 57, wash("29", "65"), colour + "88");
+                        break;
+                    case "arc": {
+                        const edge = v.sweep / 2;
+                        sector(ctx, lo, hi, mid, edge, edge, wash("20", "4d"), colour + "a3");
+                        break;
+                    }
+                    case "keys": {
+                        ctx.save();
+                        ctx.rotate(mid * rad);
+                        const half = Math.min(v.size * .39, hi * .18);
+                        ctx.beginPath();
+                        ctx.roundRect(lo, -half, hi - lo, half * 2, Math.min(half, 9));
+                        ctx.fillStyle = wash("33", "87");
+                        ctx.fill();
+                        ctx.lineWidth = 2.5;
+                        ctx.strokeStyle = colour + "ab";
+                        ctx.stroke();
+                        ctx.restore();
+                        break;
+                    }
+                    case "rails":
+                        for (const sign of [-1, 1]) {
+                            const a = mid + sign * v.sweep * .27;
+                            sector(ctx, lo, hi, a, 7, 4, wash("2a", "70"), colour + "cb");
+                        }
+                        break;
+                }
+            }
+        }
+        ctx.restore();
+    }
+
+    function releaseEdge(ctx, panel, r, side, heads) {
+        if (r < 2) return;
+        const v = panel.params, colour = ink[side];
+        ctx.save();
+        ctx.globalAlpha *= Math.min(1, r / 32);
+        const hollowArc = (angle, sweep, width) => {
+            const w = Math.min(r * .22, width);
+            band(ctx, r, angle, sweep, colour, w, heads);
+            band(ctx, r, angle, sweep, ink.dark, w * .43, heads, w);
+        };
+        if (panel.style === "current") {
+            const width = Math.min(8, r * .28);
+            arc(ctx, r, 0, 360, colour, width);
+            arc(ctx, r, 0, 360, ink.dark, width * .47);
+        } else if (panel.style === "arc" && side === "B") {
+            hollowArc(0, 360, 9.5);
+        } else if (panel.style === "dots") {
+            eachDot(r, side, heads, v, (a, size) => {
+                const radius = Math.min(r * .068, size + 1.4);
+                disc(ctx, x(r, a), y(r, a), radius, colour);
+                disc(ctx, x(r, a), y(r, a), radius * .54, ink.dark);
+            });
+        } else {
+            for (const hand of handsFor(side)) {
+                const mid = centreOf(hand);
+                switch (panel.style) {
+                    case "weight":
+                        hollowArc(mid, 72, 11);
+                        break;
+                    case "arc":
+                        hollowArc(mid, v.sweep, 9.5);
+                        break;
+                    case "keys":
+                        ctx.save();
+                        ctx.rotate(mid * rad);
+                        for (const [width, paint] of [[11, colour], [4.5, ink.dark]]) {
+                            const h = Math.min(v.size * .30, r * .24);
+                            ctx.beginPath();
+                            ctx.moveTo(r, -h);
+                            ctx.lineTo(r, h);
+                            ctx.strokeStyle = paint;
+                            ctx.lineWidth = width;
+                            ctx.stroke();
+                        }
+                        ctx.restore();
+                        break;
+                    case "rails":
+                        for (const sign of [-1, 1]) hollowArc(mid + sign * v.sweep * .27, 22, 11);
+                        break;
+                }
+            }
+        }
+        ctx.restore();
+    }
+
+    // Only the button feedback extends outward beyond the timing guide.
+    function rim(ctx, time, side) {
+        if (time < 0 || time >= state.duration + 150) return;
+        const flash = Math.pow(clamp(1 - time / 135, 0, 1), 2);
+        const half = 42 + 10 * flash, r = guide + 15;
+        for (const hand of handsFor(side)) {
+            ctx.save();
+            ctx.globalAlpha *= Math.pow(clamp(1 - (time - state.duration) / 150, 0, 1), 2);
+            ctx.rotate(centreOf(hand) * rad);
+            for (const [w, paint] of [[18, ink[side] + "14"], [11, ink[side] + "33"], [5.5, ink[side]], [1.4, "#ffffffae"]]) {
+                const outer = w * (1 + .4 * flash), inner = Math.min(13, outer);
+                ctx.beginPath();
+                for (const sign of [1, -1]) {
+                    for (let i = 0; i <= 40; i++) {
+                        const t = sign * (i / 20 - 1);
+                        const d = r + Math.cos(t * Math.PI / 2) * (sign === 1 ? outer : -inner);
+                        ctx.lineTo(x(d, half * t), y(d, half * t));
+                    }
+                }
+                ctx.closePath();
+                ctx.fillStyle = paint;
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+    }
+
+    function head(ctx, r, h) {
+        if (r < 1) return;
+        const colour = ink[h.side];
+        const start = h.angle - span / 2, end = h.angle + span / 2;
+        if (state.duration && state.gap) {
+            arc(ctx, r, start, end, ink.dark, 12);
+            for (const a of [start, end]) line(ctx, a, r, 7, ink.dark, 10);
+        }
+        arc(ctx, r, start, end, colour, 5);
+        for (const a of [start, end]) line(ctx, a, r, 7, colour, 5);
+        if (h.side === "B") {
+            ctx.save();
+            ctx.rotate(h.angle * rad);
+            ctx.translate(r, 0);
+            ctx.beginPath();
+            ctx.moveTo(-15, 0);
+            ctx.lineTo(0, -17);
+            ctx.lineTo(15, 0);
+            ctx.lineTo(0, 17);
+            ctx.closePath();
+            ctx.fillStyle = "#341443";
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = colour;
+            ctx.stroke();
+            ctx.restore();
+        }
+        line(ctx, h.angle, r, 4.55, ink.white, 5);
+    }
+
+    // As a slider passes the guide, only its remaining path is still on the field.
+    const slideDuration = 660;
+    const slideAngle = (h, t) => h.angle + (h.side === "L" ? -1 : 1) * 154 * t / slideDuration;
+    function ribbon(ctx, offset, h) {
+        const start = Math.max(0, state.time - offset);
+        const end = Math.min(slideDuration, travel + state.time - offset);
+        if (end <= start) return;
+        const rail = sign => {
+            const path = new Path2D();
+            for (let i = 0; i <= 64; i++) {
+                const t = start + (end - start) * i / 64;
+                const d = radiusAt(offset + t);
+                const a = slideAngle(h, t) + sign * span / 2;
+                path.lineTo(x(d, a), y(d, a));
+            }
+            return path;
+        };
+        const body = new Path2D();
+        for (let i = 0; i <= 129; i++) {
+            const t = start + (end - start) * (i <= 64 ? i : 129 - i) / 64;
+            const d = radiusAt(offset + t);
+            const a = slideAngle(h, t) + (i <= 64 ? -1 : 1) * span / 2;
+            body.lineTo(x(d, a), y(d, a));
+        }
+        body.closePath();
+        ctx.fillStyle = ink[h.side] + "8c";
+        ctx.fill(body);
+        ctx.strokeStyle = ink[h.side] + "de";
+        ctx.lineWidth = 2.7;
+        ctx.stroke(rail(-1));
+        ctx.stroke(rail(1));
+    }
+
+    function events() {
+        const { angle, side, note } = state;
+        let heads = [];
+        switch (note) {
+            case "left": case "right":
+                heads = [{ angle, side: note === "left" ? "L" : "R" }];
+                break;
+            case "slideL": case "slideR":
+                heads = [{ angle, side: note.slice(-1), slider: true }];
+                break;
+            case "pair":
+                heads = [{ angle, side: "L" }, { angle: angle + 144, side: "R" }];
+                break;
+            case "stack":
+                heads = [{ angle, side: "B" }];
+                break;
+            case "pattern":
+                heads = [{ angle, side: opposite(side) }];
+                break;
+        }
+        const notes = [{ t: note === "pattern" ? 0 : state.when * state.duration, heads }];
+        if (note === "pattern") {
+            const hand = side === "B" ? "L" : side;
+            if (state.duration) {
+                // Keep the held button occupied. Only the free hand gets a tap.
+                const count = Math.max(2, Math.round(state.duration / 150));
+                for (let i = 1; i <= count; ++i) {
+                    notes.push({
+                        t: state.duration * i / count,
+                        click: i === Math.ceil(count / 2) && side !== "B" ? opposite(hand) : null,
+                        heads: [{ angle: angle + i * 129, side: i % 2 ? hand : opposite(hand) }]
+                    });
+                }
+            } else {
+                notes.push(
+                    { t: 125, heads: [{ angle: angle + 122, side: hand }] },
+                    { t: 250, click: opposite(hand), heads: [{ angle: angle + 175, side: hand, slider: true }] },
+                    { t: 375, heads: [{ angle: angle - 50, side: opposite(hand) }] },
+                    { t: 500, click: hand, heads: [] }
+                );
+            }
+        }
+        return notes;
+    }
+
+    function draw(panel, canvas, notes, thumbnail, side = state.side) {
+        const ctx = surface(canvas);
+        if (!ctx) return;
+        const duration = state.duration;
+        // Static hand samples show the shape even during a long hold or a fade.
+        const time = thumbnail ? Math.max(-120, duration - 515) : state.time;
+        const front = radiusAt(0, time), tail = duration ? radiusAt(duration, time) : 0;
+        const length = front - tail;
+        const alpha = clamp(1 - (time - duration) / 145, 0, 1);
+        const visible = [];
+        disc(ctx, 0, 0, guide, "#03050abc");
+        if (!thumbnail) rim(ctx, time, side);
+        for (const n of notes) {
+            for (const h of n.heads) {
+                const age = time - n.t, life = h.slider ? slideDuration : 0;
+                const radius = radiusAt(n.t, time);
+                if (radius < 1 || age > life + 90) continue;
+                if (h.slider) ribbon(ctx, n.t, h);
+                visible.push({
+                    side: h.side, radius, angle: h.slider ? slideAngle(h, clamp(age, 0, life)) : h.angle,
+                    alpha: Math.min(1, radius / 16, 1 - (age - life) / 90)
+                });
+            }
+        }
+        const near = r => visible.filter(h => h.alpha > .1 && Math.abs(h.radius - r) < 16);
+        ctx.save();
+        ctx.globalAlpha *= alpha;
+        if (duration) sustain(ctx, panel, tail, front, side);
+        ctx.restore();
+        arc(ctx, guide, 0, 360, "#ffffff8c", thumbnail ? 3 : 2);
+        ctx.save();
+        ctx.globalAlpha *= alpha;
+        click(ctx, panel, front, side, near(front), duration ? length : Infinity);
+        if (duration) releaseEdge(ctx, panel, tail, side, near(tail));
+        ctx.restore();
+        for (const n of notes) {
+            if (!n.click || time > n.t + 100) continue;
+            ctx.save();
+            ctx.globalAlpha *= clamp(1 - (time - n.t) / 100, 0, 1);
+            click(ctx, panel, radiusAt(n.t, time), n.click, n.heads);
+            ctx.restore();
+        }
+        for (const h of visible) {
+            ctx.save();
+            ctx.globalAlpha = h.alpha;
+            head(ctx, h.radius, h);
+            ctx.restore();
+        }
+    }
+
+    function legend(panel) {
+        const label = handName[state.side] + (state.duration ? " hold" : " tap");
+        const note = controls.note.selectedOptions[0].textContent;
+        const noteSide = { right: "R", left: "L", slideL: "L", slideR: "R", pair: "B", stack: "B", pattern: opposite(state.side) };
+        const tag = (text, side, kind) => {
+            const item = document.createElement("span");
+            item.dataset.kind = kind;
+            item.style.setProperty("--cn-dot", ink[side]);
+            item.textContent = text;
+            return item;
+        };
+        panel.legend.replaceChildren(tag(state.duration ? "Press" : "Tap", state.side, "solid"));
+        if (state.duration) panel.legend.append(tag("Release", state.side, "hollow"));
+        if (state.note !== "none") panel.legend.append(tag(note, noteSide[state.note], "stick"));
+        const description = state.note === "none" ? label : label + " and " + note.toLowerCase();
+        const timing = state.duration && !controls.when.disabled ? " " + controls.when.selectedOptions[0].textContent : "";
+        panel.field.setAttribute("aria-label", panel.label + ". " + description + timing.toLowerCase() + ".");
+        panel.field.style.cursor = state.note === "none" ? "default" : "crosshair";
+    }
+
+    function frame() {
+        const t = Math.min(state.duration, Math.round(state.time));
+        const phase = t < 0 ? "" : t === 0 ? "press" : t === state.duration ? "release" : "hold";
+        controls.clock.textContent = t < 0 ? "−" + -t + " ms" : state.duration ? (state.duration - t) + " ms left" : "0 ms";
+        controls.time.setAttribute("aria-valuetext", t < 0 ? -t + " ms before press" : controls.clock.textContent);
+        for (const button of controls.moments) button.setAttribute("aria-current", String(phase === button.dataset.moment));
+        controls.time.value = t;
+        const notes = events();
+        for (const p of panels) if (!p.section.hidden) draw(p, p.field, notes, false);
+    }
+
+    function render() {
+        controls.time.max = state.duration;
+        controls.length.value = state.duration;
+        controls.when.value = state.duration ? state.when : 0;
+        controls.when.disabled = !state.duration || ["none", "pattern"].includes(state.note);
+        for (const button of controls.moments) button.disabled = !state.duration && button.dataset.moment !== "press";
+        root.style.setProperty("--press", 100 * travel / (travel + state.duration) + "%");
+        root.style.setProperty("--hand", ink[state.side]);
+        controls.angle.value = state.angle;
+        controls.degrees.textContent = state.angle + "°";
+        controls.note.value = state.note;
+        controls.speed.value = String(state.speed);
+        controls.gap.checked = state.gap;
+        controls.angle.disabled = state.note === "none";
+        controls.gap.disabled = state.note === "none";
+        for (const p of panels) {
+            p.detail.textContent = state.duration ? holdDetails[p.style] : details[p.style](p.params);
+            legend(p);
+            for (const button of p.sides) {
+                const side = button.dataset.side;
+                button.setAttribute("aria-pressed", String(side === state.side));
+                button.setAttribute("aria-label", handName[side] + (state.duration ? " hold" : " tap"));
+                if (!p.section.hidden) draw(p, button.querySelector("canvas"), [], true, side);
+            }
+        }
+        frame();
+    }
+
+    let playing = false, lastFrame = 0, request = 0;
+    function advance(now) {
+        if (!playing) return;
+        if (lastFrame) state.time += Math.min(80, now - lastFrame) * state.speed;
+        lastFrame = now;
+        if (state.time >= state.duration + 150) state.time -= travel + state.duration + 150;
+        frame();
+        request = requestAnimationFrame(advance);
+    }
+
+    function play(enabled) {
+        playing = enabled;
+        cancelAnimationFrame(request);
+        controls.play.setAttribute("aria-pressed", String(playing));
+        controls.play.setAttribute("aria-label", playing ? "Pause preview" : "Play preview");
+        find(".cn-play-text").textContent = playing ? "Pause" : "Play";
+        if (playing) {
+            if (state.time >= state.duration) state.time = -travel;
+            lastFrame = 0;
+            request = requestAnimationFrame(advance);
+        } else if (state.time > state.duration) {
+            state.time = state.duration;
+            frame();
+        }
+    }
+
+    function remember() {
+        if (!window.openai?.setWidgetState) return;
+        const { side, note, angle, gap, duration, when } = state;
+        window.openai.setWidgetState({
+            modelContent: { side, note, angle, gap, duration, when },
+            privateContent: { time: Math.round(state.time), speed: state.speed }
+        }).catch(() => {});
+    }
+
+    function restore(snapshot) {
+        const s = snapshot?.modelContent, p = snapshot?.privateContent;
+        if (["L", "R", "B"].includes(s?.side)) state.side = s.side;
+        if ([...controls.note.options].some(o => o.value === s?.note)) state.note = s.note;
+        if (Number.isFinite(s?.angle)) state.angle = wrap(Math.round(s.angle));
+        if (typeof s?.gap === "boolean") state.gap = s.gap;
+        if ([...controls.length.options].some(o => Number(o.value) === s?.duration)) state.duration = s.duration;
+        if ([0, .5, 1].includes(s?.when)) state.when = s.when;
+        if ([.25, .5, 1].includes(p?.speed)) state.speed = p.speed;
+        if (!playing && Number.isFinite(p?.time)) state.time = clamp(p.time, -travel, state.duration);
+        render();
+    }
+
+    controls.play.addEventListener("click", () => {
+        play(!playing);
+        if (!playing) remember();
+    });
+    for (const button of controls.moments) {
+        button.addEventListener("click", () => {
+            play(false);
+            state.time = atMoment(button.dataset.moment);
+            frame();
+            remember();
+        });
+    }
+    controls.length.addEventListener("change", () => {
+        const duration = Number(controls.length.value);
+        // Compare the same fraction of the hold when changing the duration.
+        if (state.time > 0) state.time = duration * Math.min(1, state.time / (state.duration || 1));
+        state.duration = duration;
+        render();
+        remember();
+    });
+    controls.when.addEventListener("change", () => {
+        state.when = Number(controls.when.value);
+        render();
+        remember();
+    });
+    controls.time.addEventListener("input", () => {
+        const selected = controls.time.valueAsNumber;
+        play(false);
+        state.time = selected;
+        frame();
+    });
+    controls.time.addEventListener("change", remember);
+    controls.angle.addEventListener("input", () => {
+        state.angle = controls.angle.valueAsNumber;
+        controls.degrees.textContent = state.angle + "°";
+        frame();
+    });
+    controls.angle.addEventListener("change", remember);
+    for (const key of ["gap", "note", "speed"]) {
+        controls[key].addEventListener("change", () => {
+            state.gap = controls.gap.checked;
+            state.note = controls.note.value;
+            state.speed = Number(controls.speed.value);
+            render();
+            remember();
+        });
+    }
+
+    const resize = new ResizeObserver(render);
+    for (const p of panels) {
+        resize.observe(p.field);
+        for (const button of p.sides) {
+            button.addEventListener("click", () => {
+                state.side = button.dataset.side;
+                render();
+                remember();
+            });
+        }
+        const rotate = e => {
+            const box = p.field.getBoundingClientRect();
+            const dx = e.clientX - box.left - box.width / 2;
+            const dy = e.clientY - box.top - box.height / 2;
+            if (Math.hypot(dx, dy) < 6) return;
+            state.angle = wrap(Math.round(Math.atan2(dy, dx) / rad));
+            controls.angle.value = state.angle;
+            controls.degrees.textContent = state.angle + "°";
+            frame();
+        };
+        p.field.addEventListener("pointerdown", e => {
+            if (state.note === "none" || e.button !== 0) return;
+            p.field.setPointerCapture(e.pointerId);
+            rotate(e);
+        });
+        p.field.addEventListener("pointermove", e => {
+            if (p.field.hasPointerCapture(e.pointerId)) rotate(e);
+        });
+        p.field.addEventListener("lostpointercapture", remember);
+    }
+    // The active style can change without the viewport resizing.
+    const watch = new MutationObserver(render);
+    for (const p of panels) watch.observe(p.section, { attributes: true, attributeFilter: ["hidden"] });
+
+    restore(window.openai?.widgetState);
+    window.addEventListener("openai:set_globals", e => {
+        if (e.detail?.globals?.widgetState) restore(e.detail.globals.widgetState);
+    });
+    if (globalThis.Tweak) {
+        for (const p of panels) {
+            if (p.style === "current") continue;
+            const tweak = new Tweak({ container: p.section, onChange: render });
+            if ("sweep" in p.params)
+                tweak.addSlider(p.params, "sweep", { label: "Sweep", min: p.style === "arc" ? 180 : 120, max: p.style === "arc" ? 248 : 178, step: 2, unit: "°" });
+            if ("width" in p.params)
+                tweak.addSlider(p.params, "width", { label: p.style === "dots" ? "Dot size" : "Stroke", min: 3, max: 18, step: .5, unit: "px" });
+            if ("offset" in p.params)
+                tweak.addSlider(p.params, "offset", { label: "Rail offset", min: 4, max: 14, unit: "px" });
+            if ("size" in p.params)
+                tweak.addSlider(p.params, "size", { label: "Button width", min: 38, max: 60, unit: "px" });
+        }
+    }
+})();
+</script>

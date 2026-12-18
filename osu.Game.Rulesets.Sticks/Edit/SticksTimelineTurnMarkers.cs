@@ -29,35 +29,120 @@ namespace osu.Game.Rulesets.Sticks.Edit
         private EditorScreenWithTimeline editorScreen { get; set; } = null!;
 
         private BlueprintContainer<HitObject>? timeline;
-        private readonly ConditionalWeakTable<TimelineHitObjectBlueprint, SticksTimelineTurnMarkers> attached = new();
+        private float normalHeight;
+        private readonly ConditionalWeakTable<TimelineHitObjectBlueprint, Drawable> attached = new();
 
         protected override void Update()
         {
             base.Update();
-            if (timeline == null || timeline.Parent == null)
-                timeline = editorScreen.TimelineArea.ChildrenOfType<BlueprintContainer<HitObject>>().FirstOrDefault();
-            if (timeline?.IsLoaded != true)
+            if (timeline?.Parent != null)
                 return;
 
-            // The flat alive list also catches objects appearing after seeks and undo. Only
-            // visible sliders need decoration, and native blueprints own the markers' lifetime.
-            foreach (var child in timeline.SelectionBlueprints.AliveChildren)
+            detach();
+            timeline = editorScreen.TimelineArea.ChildrenOfType<BlueprintContainer<HitObject>>().FirstOrDefault();
+            if (timeline == null)
+                return;
+
+            normalHeight = timeline.Height;
+            timeline.OnUpdate += updateTimeline;
+        }
+
+        private void detach()
+        {
+            if (timeline != null)
             {
-                if (child is not TimelineHitObjectBlueprint blueprint || blueprint.Item is not SticksSlider slider
-                    || !blueprint.IsLoaded || !blueprint.IsPresent || attached.TryGetValue(blueprint, out _))
-                    continue;
-
-                // This is the native foreground group (combo text, tail handle, repeat marks).
-                // Its contrast colour and width already match the bar's head/tail centres.
-                Container? foreground = blueprint.ChildrenOfType<Container>().FirstOrDefault(container =>
-                    container.Parent == blueprint && container.Children.Any(drawable => drawable is OsuSpriteText));
-                if (foreground == null)
-                    continue;
-
-                var markers = new SticksTimelineTurnMarkers(slider);
-                foreground.Add(markers);
-                attached.Add(blueprint, markers);
+                timeline.OnUpdate -= updateTimeline;
+                timeline.Height = normalHeight;
+                timeline = null;
             }
+        }
+
+        protected override void Dispose(bool isDisposing)
+        {
+            detach();
+            base.Dispose(isDisposing);
+        }
+
+        // Run just after lazer stacks the blueprints. The list is in reverse time order.
+        private void updateTimeline(Drawable drawable)
+        {
+            var container = (BlueprintContainer<HitObject>)drawable;
+            var blueprints = container.SelectionBlueprints;
+            bool hoveringHold = false;
+            double lastHoldEnd = double.NegativeInfinity;
+            double lastNoteEnd = double.NegativeInfinity;
+            for (int i = blueprints.Count - 1; i >= 0;)
+            {
+                // Shorter objects sort before holds at the same time. Reserve both rows
+                // before placing the first note in a chord, regardless of insertion order.
+                int first = i;
+                double start = blueprints[i].Item.StartTime;
+                int selectedHolds = 0;
+                bool hasStickNote = false;
+                do
+                {
+                    var current = blueprints[i--];
+                    if (current.Item is SticksClickHold hold)
+                    {
+                        lastHoldEnd = Math.Max(lastHoldEnd, hold.EndTime);
+                        if (current.IsSelected)
+                            selectedHolds++;
+                    }
+                    else
+                        hasStickNote = true;
+                }
+                while (i >= 0 && blueprints[i].Item.StartTime == start);
+
+                for (int j = first; j > i; j--)
+                {
+                    if (blueprints[j] is not TimelineHitObjectBlueprint blueprint || !blueprint.IsLoaded || !blueprint.IsPresent)
+                        continue;
+
+                    if (blueprint.Item is SticksClickHold && attach(blueprint) is SticksTimelineClickHold rail)
+                    {
+                        hoveringHold |= blueprint.IsHovered;
+                        rail.SampleGap = hasStickNote ? 20 : selectedHolds > 1 ? 1 : 0;
+                        continue;
+                    }
+
+                    if (blueprint.Item is SticksSlider)
+                        attach(blueprint);
+
+                    // Keep simultaneous stick notes staggered, but out of the two hold rows.
+                    if (start <= lastHoldEnd + 1)
+                        blueprint.Y = start <= lastNoteEnd + 1 ? 0 : 5;
+                    lastNoteEnd = Math.Max(lastNoteEnd, blueprint.Item.GetEndTime());
+                }
+            }
+
+            // The host only starts body drags inside this centred band. Leave the
+            // empty margins available for timeline scrubbing everywhere else.
+            container.Height = hoveringHold ? 1 : normalHeight;
+        }
+
+        private Drawable? attach(TimelineHitObjectBlueprint blueprint)
+        {
+            if (attached.TryGetValue(blueprint, out var existing))
+                return existing;
+
+            // Native foreground group (combo text, tail handle, repeat marks).
+            Container? foreground = blueprint.ChildrenOfType<Container>().FirstOrDefault(container =>
+                container.Parent == blueprint && container.Children.Any(drawable => drawable is OsuSpriteText));
+            if (foreground == null)
+                return null;
+
+            Drawable? decoration;
+            if (blueprint.Item is SticksSlider slider)
+            {
+                decoration = new SticksTimelineTurnMarkers(slider);
+                foreground.Add(decoration);
+            }
+            else
+                decoration = SticksTimelineClickHold.TryAttach(blueprint, foreground);
+
+            if (decoration != null)
+                attached.Add(blueprint, decoration);
+            return decoration;
         }
     }
 

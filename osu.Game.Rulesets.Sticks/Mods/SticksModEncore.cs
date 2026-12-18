@@ -9,7 +9,7 @@ namespace osu.Game.Rulesets.Sticks.Mods
     {
         public override string Name => "Encore";
         public override string Acronym => "EN";
-        public override LocalisableString Description => "Add click notes when converting standard maps.";
+        public override LocalisableString Description => "Play click rhythms and opposite-hand accents on converted maps.";
         public override ModType Type => ModType.Conversion;
         public override bool Ranked => false;
 
@@ -17,6 +17,24 @@ namespace osu.Game.Rulesets.Sticks.Mods
         {
             if (beatmapConverter is SticksBeatmapConverter sticksConverter)
                 sticksConverter.AddClickNotes = true;
+        }
+    }
+
+    public class SticksModDoubleEncore : Mod, IApplicableToBeatmapConverter
+    {
+        public override string Name => "Double Encore";
+        public override string Acronym => "DE";
+        public override LocalisableString Description => "Play Encore rhythms with held buttons and opposite-hand replies.";
+        public override ModType Type => ModType.Conversion;
+        public override bool Ranked => false;
+
+        public void ApplyToBeatmapConverter(IBeatmapConverter beatmapConverter)
+        {
+            if (beatmapConverter is SticksBeatmapConverter converter)
+            {
+                converter.AddClickNotes = true;
+                converter.AddClickHolds = true;
+            }
         }
     }
 }

@@ -109,6 +109,50 @@ namespace osu.Game.Rulesets.Sticks.Tests
         }
 
         [Test]
+        public void TestClickHoldToolPlacesPairAndUndoesTogether()
+        {
+            SticksClickHoldPlacementBlueprint placement() => this.ChildrenOfType<SticksClickHoldPlacementBlueprint>().Single();
+            AddStep("select click hold", () =>
+            {
+                EditorBeatmap.ControlPointInfo.Clear();
+                EditorBeatmap.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 250 });
+                EditorClock.Stop();
+                EditorClock.Seek(2000);
+                InputManager.PressKey(Key.Number5);
+                InputManager.ReleaseKey(Key.Number5);
+            });
+            AddUntilStep("click hold placement loaded", () => this.ChildrenOfType<SticksClickHoldPlacementBlueprint>().Any());
+            AddStep("move to pair", () => InputManager.MoveMouseTo(playfield().ToScreenSpace(SticksPlayfield.PointAt(0,
+                SticksEditorCoordinates.BOTH_STICKS_MIN_RADIUS + 10))));
+            AddUntilStep("both hands", () => placement().BothSticks);
+            AddStep("place press", () => InputManager.Click(MouseButton.Left));
+            AddStep("advance to tail", () => EditorClock.Seek(2750));
+            AddUntilStep("duration preview follows clock", () => placement().HitObject.Duration == 750 &&
+                placement().ChildrenOfType<SticksClickSustain>().SingleOrDefault() is { Emphasis: null, TailRadius: > 0 });
+            AddUntilStep("preview is behind the notes", () => playfield().ClickHoldBodies.AliveChildren.Count == 1
+                && playfield().ClickHoldPresses.AliveChildren.Count == 1);
+            AddStep("place tail", () => InputManager.Click(MouseButton.Left));
+            AddUntilStep("paired holds recorded", () => EditorBeatmap.HitObjects.OfType<SticksClickHold>().Count() == 2);
+            AddAssert("same length for both hands", () => EditorBeatmap.HitObjects.OfType<SticksClickHold>()
+                .Where(h => h.StartTime == 2000 && h.Duration == 750).Select(h => h.Side).Distinct().Count() == 2);
+            AddStep("undo pair", () => Editor.Undo());
+            AddUntilStep("one undo removes both", () => EditorBeatmap.HitObjects.Count == 0);
+            AddStep("redo pair", () => Editor.Redo());
+            AddUntilStep("both holds restored", () => EditorBeatmap.HitObjects.OfType<SticksClickHold>().Count(h => h.Duration == 750) == 2);
+            AddStep("leave placement mode", () =>
+            {
+                InputManager.PressKey(Key.Number1);
+                InputManager.ReleaseKey(Key.Number1);
+            });
+            AddUntilStep("only the two placed holds remain in the background", () =>
+                !this.ChildrenOfType<SticksClickHoldPlacementBlueprint>().Any()
+                && playfield().ClickHoldBodies.Children.Count == 2 && playfield().ClickHoldPresses.Children.Count == 2);
+            AddStep("remove both holds", () => EditorBeatmap.Clear());
+            AddUntilStep("deleted holds leave no background art", () =>
+                playfield().ClickHoldBodies.Children.Count == 0 && playfield().ClickHoldPresses.Children.Count == 0);
+        }
+
+        [Test]
         public void TestPlacementPreviewUsesPlayerApproachRate()
         {
             SticksRulesetConfigManager config = null!;
@@ -976,7 +1020,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
             AddUntilStep("preview visible", () => preview().Alpha == 1);
             AddAssert("preview uses purple", () =>
                 (osuTK.Graphics.Color4)typeof(SticksBlueprintPiece).GetField("displayedColour", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .GetValue(preview())! == playfield().OverlapColour);
+                    .GetValue(preview())! == (noteType == typeof(SticksClick) ? playfield().ClickColourFor(null) : playfield().OverlapColour));
             AddStep("move past placement boundary", () => move(365));
             AddUntilStep("outer invalid preview hidden", () => preview().Alpha == 0);
             AddStep("click invalid area", () => InputManager.Click(MouseButton.Left));

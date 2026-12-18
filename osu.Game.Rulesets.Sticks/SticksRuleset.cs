@@ -65,10 +65,7 @@ namespace osu.Game.Rulesets.Sticks
         public override DrawableRuleset CreateDrawableRulesetWith(IBeatmap beatmap, IReadOnlyList<Mod> mods = null) =>
             new DrawableSticksRuleset(this, beatmap, mods);
 
-        public override IBeatmapConverter CreateBeatmapConverter(IBeatmap beatmap) => new SticksBeatmapConverter(beatmap, this)
-        {
-            DisableBeatmapHitsounds = SticksRulesetConfigManager.DisableBeatmapHitsoundsForConversion,
-        };
+        public override IBeatmapConverter CreateBeatmapConverter(IBeatmap beatmap) => new SticksBeatmapConverter(beatmap, this);
 
         public override IBeatmapProcessor CreateBeatmapProcessor(IBeatmap beatmap) => SticksLegacyEditorBridge.TryCreateProcessor(beatmap);
 
@@ -137,7 +134,7 @@ namespace osu.Game.Rulesets.Sticks
                 new MultiMod(new SticksModSuddenDeath(), new SticksModPerfect()),
                 new SticksModDoubleTime(),
             },
-            ModType.Conversion => new Mod[] { new SticksModDifficultyAdjust(), new SticksModParity(), new SticksModEncore(), new SticksModSolo() },
+            ModType.Conversion => new Mod[] { new SticksModDifficultyAdjust(), new SticksModParity(), new SticksModEncore(), new SticksModDoubleEncore(), new SticksModSolo() },
             ModType.Fun => new Mod[] { new SticksModStrum() },
             ModType.System => new Mod[] { new SticksModDuet(), new SticksModParityDuet(), new SticksModCounterpoint() },
             _ => Array.Empty<Mod>(),
@@ -261,6 +258,7 @@ namespace osu.Game.Rulesets.Sticks
                     new KeyBinding(InputKey.Number2, SticksAction.EditorFlickTool),
                     new KeyBinding(InputKey.Number3, SticksAction.EditorSliderTool),
                     new KeyBinding(InputKey.Number4, SticksAction.EditorClickTool),
+                    new KeyBinding(InputKey.Number5, SticksAction.EditorClickHoldTool),
                 };
             }
 

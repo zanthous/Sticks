@@ -62,6 +62,18 @@ namespace osu.Game.Rulesets.Sticks.Tests
             }
         }
 
+        [Test]
+        public void DoubleEncorePreservesOldObjectsAndAuthoredClickDurations()
+        {
+            var notes = nativeNotes().Append(new SticksClickHold { StartTime = 10000, Duration = 750.125, Side = StickSide.Right }).ToArray();
+            var original = signature(notes);
+            var map = new Beatmap<SticksHitObject>();
+            map.HitObjects.AddRange(notes);
+            var converter = new SticksBeatmapConverter(map, new SticksRuleset());
+            new SticksModDoubleEncore().ApplyToBeatmapConverter(converter);
+            Assert.That(signature(converter.Convert().HitObjects.Cast<SticksHitObject>()), Is.EqualTo(original));
+        }
+
         private static SticksHitObject[] nativeNotes()
         {
             var timedSlider = new SticksSlider

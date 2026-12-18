@@ -39,6 +39,12 @@ namespace osu.Game.Rulesets.Sticks.Edit.Checks
 
             switch (hitObject)
             {
+                case SticksClickHold click:
+                    if (!double.IsFinite(click.EndTime) || click.EndTime <= click.StartTime)
+                        yield return "The click hold duration is invalid.";
+
+                    break;
+
                 case SticksHold hold:
                     if (!double.IsFinite(hold.Duration) || hold.Duration <= 0 || !double.IsFinite(hold.EndTime))
                         yield return "The hold duration is invalid.";

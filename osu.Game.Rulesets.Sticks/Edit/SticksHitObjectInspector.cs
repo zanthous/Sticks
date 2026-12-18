@@ -224,6 +224,11 @@ namespace osu.Game.Rulesets.Sticks.Edit
                 addNumber(content, "Size", "Size (×)", () => common(note => note.SizeMultiplier));
             if (inspectedPoint == 0)
                 addNumber(content, "Start time", "Start time (ms)", () => common(note => note.StartTime));
+            if (targets.All(note => note is SticksClickHold))
+            {
+                addNumber(content, "Duration", "Duration (ms)", () => common(note => ((SticksClickHold)note).Duration));
+                addNumber(content, "End time", "End time (ms)", () => common(note => ((SticksClickHold)note).EndTime));
+            }
             if (targets.All(note => note is SticksSlice))
             {
                 content.Add(label("Slice direction"));
@@ -525,6 +530,30 @@ namespace osu.Game.Rulesets.Sticks.Edit
 
         private bool introducesCollision(SticksInspectorEditPlan[] plans)
         {
+            // A held button can share its hand with any directional object. Sweep
+            // the button lanes separately, including unselected and selected notes.
+            static bool changed(SticksInspectorEditPlan p) => p.StartTime != p.Target.StartTime || p.Side != p.Target.Side
+                || p.Target is SticksClickHold hold && p.EndTime != hold.EndTime;
+            if (plans.Any(p => p.Target is SticksClick && changed(p)))
+            {
+                var buttons = plans.Where(p => p.Target is SticksClick)
+                    .Select(p => (p.Side, p.StartTime, p.EndTime, Changed: changed(p)))
+                    .Concat(EditorBeatmap.HitObjects.OfType<SticksClick>().Where(n => !targetSet.Contains(n))
+                        .Select(n => (n.Side, n.StartTime, EndTime: n is SticksClickHold hold ? hold.EndTime : n.StartTime, Changed: false)));
+                foreach (var lane in buttons.GroupBy(n => n.Side))
+                {
+                    double activeEnd = double.NegativeInfinity, changedEnd = double.NegativeInfinity;
+                    foreach (var note in lane.OrderBy(n => n.StartTime))
+                    {
+                        if (note.StartTime <= (note.Changed ? activeEnd : changedEnd) + 0.5)
+                            return true;
+                        if (note.EndTime <= note.StartTime) continue;
+                        activeEnd = Math.Max(activeEnd, note.EndTime);
+                        if (note.Changed) changedEnd = Math.Max(changedEnd, note.EndTime);
+                    }
+                }
+            }
+
             if (plans.All(plan => plan.Side == plan.Target.Side && plan.StartTime == plan.Target.StartTime))
                 return false;
 

@@ -24,6 +24,7 @@ Write-Output 'Configuration written. From the leaderboard directory, run:'
 Write-Output 'npx wrangler d1 migrations apply zankai-osu --remote'
 Write-Output 'npx wrangler r2 bucket create zankai-osu-replays'
 Write-Output 'Keep the replay bucket private (no public r2.dev URL). Enable R2 billing in Cloudflare first. The service is sized for the Workers Paid plan.'
+Write-Output 'Set up a Zero Trust team in Cloudflare (the free plan is enough) and turn on Zero Trust > Traffic controls > Traffic settings > Allow Secure Web Gateway to proxy traffic > TCP. Requests to osu! leave through it.'
 Write-Output 'npx wrangler secret put OSU_CLIENT_SECRET'
 Write-Output 'npx wrangler deploy'
 Write-Output ('Build the ruleset with -p:SticksLeaderboardUrl=' + $PublicOrigin)

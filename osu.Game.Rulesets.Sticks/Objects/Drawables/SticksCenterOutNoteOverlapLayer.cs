@@ -108,6 +108,15 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
             return UnjudgedHeadOf(drawable);
         }
 
+        internal SticksHitObject DisplayedHeadOf(DrawableHitObject drawable, double time)
+        {
+            if (playfield.SliderHeadFollowsPath && drawable is DrawableSticksSlider slider
+                && time >= slider.HitObject.StartTime && time <= slider.HitObject.EndTime)
+                return slider.HitObject;
+
+            return VisibleHeadOf(drawable, time, playfield.IsPausedEditorPreview);
+        }
+
         protected override void Update()
         {
             base.Update();
@@ -117,10 +126,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
                 if (headCount >= visibleHeads.Length)
                     break;
 
-                SticksHitObject head = VisibleHeadOf(drawable, Time.Current, playfield.IsPausedEditorPreview);
-                if (playfield.SliderHeadFollowsPath && drawable is DrawableSticksSlider slider
-                    && Time.Current >= slider.HitObject.StartTime && Time.Current <= slider.HitObject.EndTime)
-                    head = slider.HitObject;
+                SticksHitObject head = DisplayedHeadOf(drawable, Time.Current);
                 if (head != null)
                     visibleHeads[headCount++] = head;
             }
@@ -142,10 +148,8 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
                     if (first.Side == second.Side || Math.Abs(first.StartTime - second.StartTime) >= 0.01)
                         continue;
 
-                    float firstAngle = displayedAngle(first, time);
-                    float secondAngle = displayedAngle(second, time);
-                    float firstSpan = displayedSpan(first, time);
-                    float secondSpan = displayedSpan(second, time);
+                    var (firstAngle, firstSpan) = HeadGeometry(first, time);
+                    var (secondAngle, secondSpan) = HeadGeometry(second, time);
                     if (!TryGetAngularOverlap(firstAngle, firstSpan, secondAngle, secondSpan,
                             out float startAngle, out float overlapSpan, out bool firstTickOverlaps, out bool secondTickOverlaps))
                         continue;
@@ -164,13 +168,14 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
                 overlaps[i].HideOverlap();
         }
 
-        private float displayedAngle(SticksHitObject head, double time) =>
-            playfield?.SliderHeadFollowsPath == true && head is SticksSlider slider && time >= head.StartTime
-                ? slider.AngleAt(time)
-                : head.Angle;
+        internal (float Angle, float Span) HeadGeometry(SticksHitObject head, double time)
+        {
+            if (head is SticksSlider slider && (slider.IsStationary || playfield?.SliderHeadFollowsPath == true))
+                return (playfield?.SliderHeadFollowsPath == true && time >= head.StartTime ? slider.AngleAt(time) : head.Angle,
+                    head.PrimaryHitAngleAt(time));
 
-        private float displayedSpan(SticksHitObject head, double time) => head.PrimaryHitAngleAt(
-            head is SticksSlider slider && (slider.IsStationary || playfield?.SliderHeadFollowsPath == true) ? time : head.StartTime);
+            return (head.Angle, head.PrimaryHitAngleAt(head.StartTime));
+        }
 
         internal static bool TryGetAngularOverlap(
             float firstAngle,

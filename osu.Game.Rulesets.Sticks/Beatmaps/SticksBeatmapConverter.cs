@@ -17,6 +17,14 @@ using osuTK;
 
 namespace osu.Game.Rulesets.Sticks.Beatmaps
 {
+    /// <summary>
+    /// Runtime identity for procedural osu! conversions. All playable beatmaps use
+    /// Sticks ruleset metadata, including native maps decoded from legacy carriers.
+    /// </summary>
+    internal sealed class SticksConvertedBeatmap : Beatmap<SticksHitObject>
+    {
+    }
+
     public partial class SticksBeatmapConverter : BeatmapConverter<SticksHitObject>
     {
         public static readonly Vector2 STANDARD_CENTRE = new Vector2(256, 192);
@@ -68,6 +76,8 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
         /// </summary>
         public bool AddClickNotes { get; set; }
 
+        public bool AddClickHolds { get; set; }
+
         /// <summary>
         /// Keeps procedural conversion to one active gesture at a time, without added arrangements.
         /// Independent of the angle strategy so it can be combined with Parity.
@@ -110,7 +120,8 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
 
         /// <summary>
         /// Whether procedural conversion should discard the source beatmap's hitsounds and use
-        /// one full-volume normal hit sample instead. Authored Sticks carriers are unaffected.
+        /// one full-volume normal hit sample instead. This explicit conversion option is
+        /// independent of the player's preferences, which are applied only during playback.
         /// </summary>
         public bool DisableBeatmapHitsounds { get; set; }
 
@@ -141,6 +152,12 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
             ? base.ToString()!
             : $"{GetType().Name}: {authoredCarrierError}";
 
+        private bool needsConversion(IBeatmap source) =>
+            !isAuthoredCarrier && source.HitObjects.Any(hitObject => hitObject is not SticksHitObject);
+
+        protected override Beatmap<SticksHitObject> CreateBeatmap() =>
+            Beatmap is SticksConvertedBeatmap || needsConversion(Beatmap) ? new SticksConvertedBeatmap() : base.CreateBeatmap();
+
         protected override Beatmap<SticksHitObject> ConvertBeatmap(IBeatmap original, CancellationToken cancellationToken)
         {
             if (authoredCarrierError != null)
@@ -150,7 +167,7 @@ namespace osu.Game.Rulesets.Sticks.Beatmaps
             // The framework passes existing Sticks objects through without converting them.
             // Native editor/in-memory maps need the same procedural bypass as saved carriers,
             // otherwise the later pattern and angle passes can rewrite authored objects.
-            bool procedural = !isAuthoredCarrier && original.HitObjects.Any(hitObject => hitObject is not SticksHitObject);
+            bool procedural = needsConversion(original);
 
             // Conversion mods are applied after construction. Build fresh plans here so both
             // the selected conversion settings and repeated conversion on the same instance work.

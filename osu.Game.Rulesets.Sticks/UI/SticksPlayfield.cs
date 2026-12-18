@@ -61,6 +61,9 @@ namespace osu.Game.Rulesets.Sticks.UI
         private readonly SticksCursorTrail rightTrail;
         private readonly SmoothPath leftRelaxDirectionLine;
         private readonly SmoothPath rightRelaxDirectionLine;
+        internal readonly ClickLayer ClickHoldBodies;
+        internal readonly ClickLayer ClickHoldPresses;
+        internal readonly ClickLayer ClickTaps;
         private readonly Container radialPathLayer;
         private readonly SticksRibbonBuffer radialPathBuffer;
         private readonly SticksCenterOutNoteOverlapLayer noteOverlapLayer;
@@ -87,6 +90,9 @@ namespace osu.Game.Rulesets.Sticks.UI
         private bool lastReportedRightStickPressed;
         private readonly SticksClickInput leftClickInput = new SticksClickInput();
         private readonly SticksClickInput rightClickInput = new SticksClickInput();
+        private readonly SticksRimLight leftRimLight;
+        private readonly SticksRimLight rightRimLight;
+        private bool showingReplayInput;
         private readonly SticksStrumButtonState leftTriggerButton = new SticksStrumButtonState();
         private readonly SticksStrumButtonState rightTriggerButton = new SticksStrumButtonState();
         private readonly SticksStrumButtonState leftShoulderButton = new SticksStrumButtonState();
@@ -131,6 +137,9 @@ namespace osu.Game.Rulesets.Sticks.UI
 
         [Resolved(CanBeNull = true)]
         private Player player { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private DrawableRuleset drawableRuleset { get; set; }
 
         internal bool IsPausedEditorPreview => editorClock != null && player == null && !editorClock.IsRunning;
 
@@ -177,6 +186,12 @@ namespace osu.Game.Rulesets.Sticks.UI
         public bool SliderTrackingSparks { get; set; }
 
         public bool SliderHeadFollowsPath { get; set; }
+
+        public SticksNoteStyle StickNoteStyle { get; set; }
+        internal readonly SticksClickPalette ClickColours = new SticksClickPalette();
+        public SticksClickNoteStyle ClickNoteStyle { get; set; } = SticksRulesetConfigManager.DEFAULT_CLICK_NOTE_STYLE;
+        public SticksClickHoldDisplay ClickHoldDisplay { get; set; }
+        public bool ClearClickOverlaps { get; set; }
 
         public SticksHitEffectMode HitEffects
         {
@@ -288,6 +303,8 @@ namespace osu.Game.Rulesets.Sticks.UI
 
         public Color4 ColourFor(StickSide side) => side == StickSide.Left ? leftColour : rightColour;
 
+        internal Color4 ClickColourFor(StickSide? side) => ClickColours.ColourFor(side, side.HasValue ? ColourFor(side.Value) : OverlapColour);
+
         public Color4 SliceColourFor(SticksSlice note)
         {
             foreach (DrawableHitObject drawable in HitObjectContainer.AliveObjects)
@@ -380,15 +397,29 @@ namespace osu.Game.Rulesets.Sticks.UI
             ? new Vector2(leftX, leftY)
             : new Vector2(rightX, rightY));
 
-        public bool TriggerPressed(StickSide side) => side == StickSide.Left
-            ? isTriggerPressed(leftTrigger)
-            : isTriggerPressed(rightTrigger);
+        internal void BindClickButtons(SticksRulesetConfigManager config)
+        {
+            config.BindWith(SticksRulesetSetting.ClickL1, leftClickInput.ShoulderEnabled);
+            config.BindWith(SticksRulesetSetting.ClickL2, leftClickInput.TriggerEnabled);
+            config.BindWith(SticksRulesetSetting.ClickL3, leftClickInput.StickEnabled);
+            config.BindWith(SticksRulesetSetting.ClickR1, rightClickInput.ShoulderEnabled);
+            config.BindWith(SticksRulesetSetting.ClickR2, rightClickInput.TriggerEnabled);
+            config.BindWith(SticksRulesetSetting.ClickR3, rightClickInput.StickEnabled);
+        }
 
-        public bool StickPressed(StickSide side) => side == StickSide.Left ? leftStickPressed : rightStickPressed;
+        // Filter the physical sample shared by gameplay and recording. Playback supplies
+        // the recorded buttons afterwards, independent of the viewer's preferences.
+        public bool TriggerPressed(StickSide side) => side == StickSide.Left
+            ? (StrumMode || leftClickInput.TriggerEnabled.Value) && isTriggerPressed(leftTrigger)
+            : (StrumMode || rightClickInput.TriggerEnabled.Value) && isTriggerPressed(rightTrigger);
+
+        public bool StickPressed(StickSide side) => side == StickSide.Left
+            ? leftClickInput.StickEnabled.Value && leftStickPressed
+            : rightClickInput.StickEnabled.Value && rightStickPressed;
 
         public bool ShoulderPressed(StickSide side) => side == StickSide.Left
-            ? leftShoulderPressed
-            : rightShoulderPressed;
+            ? (StrumMode || leftClickInput.ShoulderEnabled.Value) && leftShoulderPressed
+            : (StrumMode || rightClickInput.ShoulderEnabled.Value) && rightShoulderPressed;
 
         /// <summary>
         /// Duration objects remain trackable only while the physical stick is strictly outside
@@ -420,6 +451,8 @@ namespace osu.Game.Rulesets.Sticks.UI
                     Alpha = 0.7f,
                     Depth = 25,
                 },
+                leftRimLight = new SticksRimLight(StickSide.Left),
+                rightRimLight = new SticksRimLight(StickSide.Right),
                 new SticksSkinnedSprite("sticks-playfield", ring(GUIDE_RADIUS, Color4.White.Opacity(0.55f)))
                 {
                     Size = new Vector2(SIZE),
@@ -427,6 +460,11 @@ namespace osu.Game.Rulesets.Sticks.UI
                 new PlayfieldSkinObserver(skinChanged),
                 leftRelaxDirectionLine = relaxDirectionLine(LEFT_COLOUR),
                 rightRelaxDirectionLine = relaxDirectionLine(RIGHT_COLOUR),
+                // Larger depth draws first. Even a tap's full circle must sit behind
+                // the ribbons, which are outside the normal hit object container.
+                ClickHoldBodies = new ClickLayer { Depth = 8 },
+                ClickHoldPresses = new ClickLayer { Depth = 7 },
+                ClickTaps = new ClickLayer { Depth = 6 },
                 radialPathBuffer = new SticksRibbonBuffer()
                 {
                     RelativeSizeAxes = Axes.Both,
@@ -455,6 +493,14 @@ namespace osu.Game.Rulesets.Sticks.UI
             });
             leftTrail.SetPaletteColour(leftColour, preserveAuthored: true);
             rightTrail.SetPaletteColour(rightColour, preserveAuthored: true);
+        }
+
+        internal sealed partial class ClickLayer : Container
+        {
+            public ClickLayer() => RelativeSizeAxes = Axes.Both;
+
+            // Editor placement previews may be disposed off the update thread.
+            public void Retire(Drawable proxy) => Scheduler.Add(() => Remove(proxy, true));
         }
 
         internal void AddRadialPath(SticksRadialTimelinePath path)
@@ -509,7 +555,7 @@ namespace osu.Game.Rulesets.Sticks.UI
                                         .Select(slider => slider.NestedHitObjects.OfType<SticksSliderTick>().Count())
                                         .DefaultIfEmpty(0)
                                         .Max();
-            int maxHoldTicks = beatmap.HitObjects.OfType<SticksHold>()
+            int maxHoldTicks = beatmap.HitObjects.Where(note => note is SticksHold or SticksClickHold)
                                       .Select(hold => hold.NestedHitObjects.OfType<SticksHoldTick>().Count())
                                       .DefaultIfEmpty(0)
                                       .Max();
@@ -557,7 +603,7 @@ namespace osu.Game.Rulesets.Sticks.UI
                 TriggerContactBurst(flick.HitObject.Side, flick.HitObject.Angle, flick.HitObject.PrimaryHitAngle);
             else if (judgedObject is DrawableSticksSliderTail tail && result.Type == HitResult.SliderTailHit)
                 TriggerContactBurst(tail.HitObject.Side, tail.HitObject.Angle, tail.HitObject.PrimaryHitAngle, completion: true);
-            else if (judgedObject is DrawableSticksHoldTail holdTail && result.Type == HitResult.SliderTailHit)
+            else if (judgedObject is DrawableSticksHoldTail holdTail && !holdTail.IsClickTail && result.Type == HitResult.SliderTailHit)
                 TriggerContactBurst(holdTail.HitObject.Side, holdTail.HitObject.Angle, holdTail.HitObject.PrimaryHitAngle, completion: true);
 
             // Contact feedback also needs the complete grade when correction dots are hidden.
@@ -868,6 +914,11 @@ namespace osu.Game.Rulesets.Sticks.UI
         {
             switch (e.Button)
             {
+                case JoystickButton.GamePadStart:
+                    // Lazer handles global bindings first. Only pause on an unhandled press,
+                    // without sending a second toggle that could immediately resume the game.
+                    return player?.Pause() == true;
+
                 case JoystickButton.GamePadLeftStick:
                     leftStickPressed = true;
                     return true;
@@ -920,6 +971,15 @@ namespace osu.Game.Rulesets.Sticks.UI
             base.Update();
 
             input.ActivationThreshold = FlickActivationThreshold;
+            bool resetLights = Time.Current < previousContactFrame || showingReplayInput != replayInputProvider.Active;
+            showingReplayInput = replayInputProvider.Active;
+            bool suppressLights = StrumMode || IsPausedEditorPreview || drawableRuleset?.IsPaused.Value == true;
+            if (resetLights || suppressLights)
+            {
+                leftRimLight.Clear();
+                rightRimLight.Clear();
+            }
+
             if (Time.Current < previousContactFrame || IsPausedEditorPreview)
             {
                 lastAimContact[0] = lastAimContact[1] = double.NegativeInfinity;
@@ -990,6 +1050,14 @@ namespace osu.Game.Rulesets.Sticks.UI
             // Sample independently of stick motion, recharge and duration tracking.
             bool leftClick = leftClickInput.Update(leftShoulder, leftTriggerPressed, leftStickButton, StrumMode);
             bool rightClick = rightClickInput.Update(rightShoulder, rightTriggerPressed, rightStickButton, StrumMode);
+            if (!suppressLights)
+            {
+                // Follow the buttons themselves, even between notes or with Ambidextrous.
+                bool both = leftClickInput.Pressed && rightClickInput.Pressed;
+                leftRimLight.SetInput(Time.Current, leftClickInput.Pressed, leftClick && !resetLights, both ? overlapColour : leftColour);
+                rightRimLight.SetInput(Time.Current, rightClickInput.Pressed, rightClick && !resetLights, both ? overlapColour : rightColour);
+            }
+
             if (!RelaxMode)
             {
                 if (leftClick) hitClick(StickSide.Left, Time.Current);
@@ -1158,17 +1226,89 @@ namespace osu.Game.Rulesets.Sticks.UI
             PhysicalStickInputChanged?.Invoke(important);
         }
 
-        public Color4 ClickColourFor(SticksClick hitObject)
+        protected override void UpdateAfterChildren()
         {
-            foreach (DrawableHitObject drawable in ((SticksHitObjectContainer)HitObjectContainer).VisibleObjects)
+            base.UpdateAfterChildren();
+
+            // Resolve the pair after both hands have judged this frame. Otherwise the
+            // surviving click can flash the wrong colour depending on insertion order.
+            foreach (var drawable in HitObjectContainer.AliveEntries.Values)
             {
-                if (drawable is DrawableSticksClick other && (!other.Judged || (IsPausedEditorPreview && Time.Current <= other.HitObject.StartTime))
-                    && other.HitObject.Side != hitObject.Side
-                    && Math.Abs(other.HitObject.StartTime - hitObject.StartTime) < 0.01)
-                    return OverlapColour;
+                if (drawable is DrawableSticksClick click)
+                    updateClickHalo(click);
             }
-            return ColourFor(hitObject.Side);
         }
+
+        private void updateClickHalo(DrawableSticksClick click)
+        {
+            var note = click.HitObject;
+            var halo = click.Halo;
+            // Resolve both hands before clipping. A single arc can become a full
+            // circle even when the second click comes after the heads in draw order.
+            bool paired = false;
+            bool sharedTail = false;
+            bool preview = IsPausedEditorPreview && Time.Current <= note.StartTime;
+            foreach (var drawable in HitObjectContainer.AliveEntries.Values)
+            {
+                if (drawable is not DrawableSticksClick other || other.HitObject.Side == note.Side
+                    || Math.Abs(other.HitObject.StartTime - note.StartTime) >= 0.01 || (other.Judged && !preview))
+                    continue;
+
+                paired = true;
+                sharedTail |= note is SticksClickHold hold && other.HitObject is SticksClickHold partner
+                    && Math.Abs(hold.EndTime - partner.EndTime) < 0.01;
+            }
+
+            StickSide? emphasis = paired ? null : note.Side;
+            if (click.Judged && !preview)
+            {
+                // A simultaneous hit should fade as one double, even when
+                // neither click is waiting for input anymore.
+                emphasis = halo.Ring.Emphasis;
+                if (paired)
+                    halo.Hide();
+            }
+            else
+                halo.Alpha = paired && note.Side == StickSide.Right ? 0 : 1;
+
+            float radius = ApproachRadiusAt(Time.Current, note.StartTime, note.ApproachDuration);
+            halo.SetGeometry(radius, ClickNoteStyle, ClickColourFor(emphasis), emphasis, ClearClickOverlaps);
+            if (note is SticksClickHold sustain)
+            {
+                // A simultaneous tap or a shorter hold shares only the start ring.
+                // Keep distinct tails on their own hands, even behind a shared press.
+                float tailRadius = ApproachRadiusAt(Time.Current, sustain.EndTime, note.ApproachDuration);
+                bool hideHead = paired && note.Side == StickSide.Right;
+                if (!click.Judged || preview)
+                    halo.Alpha = sharedTail && hideHead ? 0 : 1;
+                StickSide? tailSide = sharedTail ? null : note.Side;
+                halo.SetSustain(tailRadius, ClickColourFor(tailSide), tailSide,
+                    !hideHead, !IsPausedEditorPreview && click.HeadJudged && !click.Holding, ClickHoldDisplay);
+            }
+
+            PresentClick(halo, note);
+        }
+
+        internal void PresentClick(SticksClickHalo halo, SticksClick note)
+        {
+            halo.AttachToPlayfield(this, note is SticksClickHold);
+            float outer = halo.Ring.Radius;
+            float inner = note is SticksClickHold ? halo.Sustain.TailRadius : outer;
+            foreach (var drawable in HitObjectContainer.AliveEntries.Values)
+            {
+                bool simultaneous = Math.Abs(drawable.HitObject.StartTime - note.StartTime) < 0.01;
+                if ((!simultaneous && !ClearClickOverlaps) || noteOverlapLayer.DisplayedHeadOf(drawable, Time.Current) is not { } head)
+                    continue;
+
+                var (angle, span) = noteOverlapLayer.HeadGeometry(head, Time.Current);
+                if (simultaneous)
+                    halo.Ring.ExcludeHead(angle, span);
+                if (ClearClickOverlaps)
+                    halo.Ring.Clearance.Add(ApproachRadiusAt(Time.Current, head.StartTime, head.ApproachDuration), angle, span, inner, outer);
+            }
+        }
+
+        internal bool IsClickPressed(StickSide side) => (side == StickSide.Left ? leftClickInput : rightClickInput).Pressed;
 
         private void hitClick(StickSide side, double time)
         {
@@ -1176,7 +1316,7 @@ namespace osu.Game.Rulesets.Sticks.UI
             double bestOffset = double.PositiveInfinity;
             foreach (DrawableHitObject drawable in ((SticksHitObjectContainer)HitObjectContainer).VisibleObjects)
             {
-                if (drawable is not DrawableSticksClick click || click.Judged || click.HasPendingResult || !EitherStick && click.HitObject.Side != side)
+                if (drawable is not DrawableSticksClick click || click.HeadJudged || click.HasPendingResult || !EitherStick && click.HitObject.Side != side)
                     continue;
                 double offset = System.Math.Abs(time - click.HitObject.StartTime);
                 if (offset < bestOffset && click.HitObject.HitWindows?.ResultFor(time - click.HitObject.StartTime).IsHit() == true)
@@ -1186,7 +1326,7 @@ namespace osu.Game.Rulesets.Sticks.UI
                 }
             }
             // One edge may hit only one note, even when their timing windows overlap.
-            target?.TryHit(time);
+            target?.TryHit(time, side);
         }
 
         // Triggers arrive untouched as well. This is the same point on the pull as before, when

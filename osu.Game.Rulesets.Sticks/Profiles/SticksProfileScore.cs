@@ -63,7 +63,7 @@ namespace osu.Game.Rulesets.Sticks.Profiles
                 {
                     SticksSliderTick or SticksSliderRepeat or SticksSliderExtension or SticksHoldTick => 12,
                     SticksSliderTail or SticksHoldTail => 14,
-                    SticksClick or SticksSlice => 8,
+                    SticksClick and not SticksClickHold or SticksSlice => 8,
                     ISticksAccuracyComponent { AccuracyComponent: SticksAccuracyComponent.Timing } => 0,
                     ISticksAccuracyComponent { AccuracyComponent: SticksAccuracyComponent.Angle } => 4,
                     _ => -1,

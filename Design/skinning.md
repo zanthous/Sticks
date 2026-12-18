@@ -21,7 +21,7 @@ element; omitting the image restores the default.
 
 | Filename | Logical size and layout | Appearance |
 | --- | --- | --- |
-| `sticks-playfield` | 640 × 640; centre (320, 320), judgement circle radius 230 | Replaces the whole guide-ring artwork. Keep the interior transparent: this layer sits over slider bodies and beneath note heads. |
+| `sticks-playfield` | 640 × 640, centre (320, 320), judgement circle radius 230 | Replaces the guide ring. Keep the interior transparent so click holds and slider bodies remain visible underneath. |
 | `sticks-playfield-background` | Same 640 × 640 canvas | Optional interior/background art behind all notes, paths and the guide ring. |
 | `sticks-cursor-left`, `sticks-cursor-right` | Native image size; image centre follows the stick. Around 24 × 24 is a useful starting point. | Full-colour artwork for each stick, replacing its built-in disc, border and shadow. |
 | `sticks-cursortrail-left`, `sticks-cursortrail-right` | Native stamp size; try 12–24 px square | Full-colour trail stamp for each stick. Repeated along cursor movement with the existing short fade. |
@@ -29,8 +29,20 @@ element; omitting the image restores the default.
 | `sticks-slider-head` | 22 × 22; draw pointing right | Replaces the centre of a moving slider head. Rotates to show its travel direction and takes the note colour. |
 | `sticks-slider-reversal` | 22 × 22; draw pointing right | Same layout for reversal markers; points in the required outgoing direction. |
 | `sticks-double-note` | 36 × 40, centred | Replaces the exact-stack diamond collar. Tinted with the overlap colour; disappears when the first head is judged. |
-| `sticks-click` | 465 × 465; centre (232.5, 232.5), ring stroke midpoint radius 230 | Full click halo, tinted with its stick colour or the overlap colour. Expands to the timing ring. |
+| `sticks-click` | 465 × 465, centre (232.5, 232.5), stroke midpoint radius 230 | Replaces the tap or hold press marker and its gaps. The image takes the selected left, right or two-hand click colour. Keep the centre transparent so the hold remains visible. |
+| `sticks-click-hold-body` | Rectangular strip, e.g. 256 × 64. Put the release edge at the top and the press edge at the bottom. | Wraps once across each fan or arc. Dotted arc stretches one copy along each dot's trail. Try translucent white artwork so the gameplay tint and other notes stay clear. |
+| `sticks-click-hold-tail` | Same 465 × 465 layout as `sticks-click` | Replaces the moving end marker. Its radius follows the release time. A hollow design helps distinguish it from the press. |
 | `sticks-judgement` | 10 × 10, centred | Replaces non-perfect judgement dots. Tinted by result; retains the immediate 600 ms fade and note-relative position. |
+
+Preview all three click assets in **Settings → Rulesets → Sticks → Skin & visuals**.
+Each missing asset falls back to the selected click style. **Click hold display**
+defaults to **Body only** for each style, even when a skin supplies a tail.
+Choose **Body and tail** or **Tail only** to preview the release marker.
+
+Click hold bodies and tails draw behind all hold press markers. Tap rings draw
+above click holds. Slider ribbons and directional notes draw over all click artwork,
+even with **Clear space around stick notes** turned off. The editor uses the same
+order during placement.
 
 Apart from cursors and trail stamps, images fit the specified box regardless of their
 pixel resolution. Note-centre images shrink near the playfield centre or with very
@@ -63,6 +75,15 @@ SticksOverlap: 192,92,255
 the skin uses your saved Sticks colour. Turn this option off to use your saved colours
 for all three roles, including slider bodies and built-in cursors and trails. Custom
 cursor and trail assets still retain their artwork.
+
+**Click and hold colours** affects both the built-in artwork and all three click
+textures. **Lighter stick colours** mixes 10% white into each active RGB colour
+after skin selection, keeping the artwork's alpha unchanged. **Match stick colours**
+uses those colours directly. **Custom** uses your three click colour pickers even
+when skin colours are on.
+
+**Dark outline** draws behind the stick arc, its caps and the built-in centre
+tick. A custom centre image still replaces the tick.
 
 ## Scope
 

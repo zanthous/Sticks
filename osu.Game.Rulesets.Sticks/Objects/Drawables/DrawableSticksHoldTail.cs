@@ -1,16 +1,17 @@
 using System;
 using osu.Framework.Allocation;
-using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Sticks.UI;
 using osuTK;
 
 namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 {
-    public partial class DrawableSticksHoldTail : DrawableHitObject<SticksHitObject>, ISticksApproachRateAdjustable
+    public partial class DrawableSticksHoldTail : DrawableSticksHitObject, ISticksApproachRateAdjustable
     {
         private SticksPlayfield playfield = null!;
 
         public new SticksHoldTail HitObject => (SticksHoldTail)base.HitObject;
+
+        internal bool IsClickTail => ParentHitObject is DrawableSticksClick;
 
         public override bool HandlePositionalInput => false;
 
@@ -44,6 +45,13 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         {
             if (Judged || Time.Current < HitObject.StartTime)
                 return;
+
+            if (ParentHitObject is DrawableSticksClick click)
+            {
+                if (click.Holding) ApplyMaxResult();
+                else ApplyMinResult();
+                return;
+            }
 
             if (ParentHitObject is not ISticksTrackingSource { TrackingAuthorised: true })
             {

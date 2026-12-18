@@ -173,6 +173,8 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
             };
             if (HitObject is SticksSlice slice && partner is SticksSlice partnerSlice)
                 partnerSlice.Direction = slice.Direction;
+            if (HitObject is SticksClickHold click && partner is SticksClickHold partnerClick)
+                partnerClick.Duration = click.Duration;
             if (HitObject is SticksSlider slider && partner is SticksSlider partnerSlider)
             {
                 partnerSlider.Duration = slider.Duration;

@@ -7,7 +7,7 @@ using osuTK;
 
 namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 {
-    public partial class DrawableSticksSliderExtension : DrawableHitObject<SticksHitObject>, ISticksApproachRateAdjustable
+    public partial class DrawableSticksSliderExtension : DrawableSticksHitObject, ISticksApproachRateAdjustable
     {
         private SticksPlayfield playfield = null!;
 

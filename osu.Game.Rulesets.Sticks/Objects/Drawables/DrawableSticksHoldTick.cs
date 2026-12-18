@@ -1,12 +1,11 @@
 using System;
 using osu.Framework.Allocation;
-using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Sticks.UI;
 using osuTK;
 
 namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 {
-    public partial class DrawableSticksHoldTick : DrawableHitObject<SticksHitObject>, ISticksApproachRateAdjustable
+    public partial class DrawableSticksHoldTick : DrawableSticksHitObject, ISticksApproachRateAdjustable
     {
         private SticksPlayfield playfield = null!;
 
@@ -44,6 +43,13 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         {
             if (Judged || Time.Current < HitObject.StartTime)
                 return;
+
+            if (ParentHitObject is DrawableSticksClick click)
+            {
+                if (click.Holding) ApplyMaxResult();
+                else ApplyMinResult();
+                return;
+            }
 
             if (ParentHitObject is not ISticksTrackingSource { TrackingAuthorised: true })
             {

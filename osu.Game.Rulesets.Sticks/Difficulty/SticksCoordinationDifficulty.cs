@@ -190,6 +190,8 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
 
         private static Segment[] segmentsOf(SticksHitObject obj)
         {
+            if (obj is SticksClickHold click)
+                return click.Duration > 0 ? new[] { new Segment(click.StartTime, click.Duration, 0, false) } : Array.Empty<Segment>();
             if (obj is SticksHold hold)
                 return hold.Duration > 0 ? new[] { new Segment(hold.StartTime, hold.Duration, 0, false) } : Array.Empty<Segment>();
             if (obj is not SticksSlider slider || slider.Duration <= 0)

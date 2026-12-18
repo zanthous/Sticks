@@ -73,6 +73,7 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
                 {
                     SticksSlider slider => slider.EndTime,
                     SticksHold hold => hold.EndTime,
+                    SticksClickHold click => click.EndTime,
                     _ => current.StartTime,
                 };
                 double endAngle = current is SticksSlider path ? path.AngleAt(path.EndTime) : current.Angle;

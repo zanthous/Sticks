@@ -10,7 +10,10 @@ using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Sticks.Beatmaps;
+using osu.Game.Rulesets.Sticks.Configuration;
+using osu.Game.Rulesets.Sticks.Edit;
 using osu.Game.Rulesets.Sticks.Objects;
+using osu.Game.Rulesets.Sticks.Objects.Drawables;
 using osu.Game.Rulesets.Sticks.Replays;
 using osu.Game.Rulesets.Sticks.Scoring;
 using osu.Game.Rulesets.Sticks.UI;
@@ -167,6 +170,93 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 clicks[i].ApplyDefaults(beatmap.ControlPointInfo, new BeatmapDifficulty { CircleSize = 10, OverallDifficulty = 5 });
             }
             Assert.That(SticksDifficultyModel.CalculateOrdered(clicks, 1, 5), Is.EqualTo(first));
+        }
+
+        [Test]
+        public void ClickHoldScoresExactlyOneFullHeadPlusTicksAndTail()
+        {
+            var hold = new SticksClickHold { StartTime = 1000, Duration = 1250, Side = StickSide.Right };
+            var beatmap = map(hold);
+            Assert.That(hold.NestedHitObjects.Select(n => n.StartTime), Is.EqualTo(new[] { 1000d, 1500, 2000, 2250 }));
+            Assert.That(hold.NestedHitObjects[0], Is.TypeOf<SticksClick>());
+            Assert.That(hold.NestedHitObjects[0].NestedHitObjects.Single(), Is.TypeOf<SticksClick.TimingWeight>());
+            Assert.That(hold.NestedHitObjects.OfType<SticksHitObject>().All(n => n.Side == StickSide.Right), Is.True);
+            var processor = new SticksScoreProcessor(new SticksRuleset());
+            processor.ApplyBeatmap(beatmap);
+            foreach (HitObject obj in flatten(hold).OrderBy(h => h.GetEndTime()))
+                processor.ApplyResult(new JudgementResult(obj, obj.Judgement) { Type = obj.Judgement.MaxResult });
+            Assert.That(processor.Accuracy.Value, Is.EqualTo(1));
+            Assert.That(processor.TotalScore.Value, Is.EqualTo(1_000_000));
+            var score = new ScoreInfo();
+            processor.PopulateScore(score);
+            Assert.That(score.Statistics.GetValueOrDefault(HitResult.Great), Is.EqualTo(2));
+            Assert.That(score.Statistics.GetValueOrDefault(HitResult.LargeTickHit), Is.EqualTo(2));
+            Assert.That(score.Statistics.GetValueOrDefault(HitResult.SliderTailHit), Is.EqualTo(1));
+            var attributes = (SticksDifficultyAttributes)new SticksDifficultyCalculator(beatmap.BeatmapInfo.Ruleset,
+                new FlatWorkingBeatmap(beatmap)).Calculate();
+            Assert.That(attributes.AccuracyObjectCount, Is.EqualTo(1));
+            Assert.That(attributes.ClickObjectCount, Is.EqualTo(1));
+            Assert.That(attributes.TrackingObjectCount, Is.EqualTo(2));
+            Assert.That(attributes.TailObjectCount, Is.EqualTo(1));
+            Assert.That(attributes.MaxCombo, Is.EqualTo(processor.HighestCombo.Value));
+        }
+
+        [Test]
+        public void ClickHoldDifficultyAccountsForDurationWithoutAim()
+        {
+            var holds = Enumerable.Range(0, 10).Select(i => new SticksClickHold
+                { StartTime = 1000 + i * 1000, Duration = 850 }).ToArray();
+            var beatmap = map(holds);
+            var first = SticksDifficultyModel.CalculateOrdered(holds, 1, 5);
+            foreach (var hold in holds)
+            {
+                hold.Angle = (float)hold.StartTime % 360;
+                hold.ApplyDefaults(beatmap.ControlPointInfo, new BeatmapDifficulty { CircleSize = 10, OverallDifficulty = 5 });
+            }
+            Assert.That(SticksDifficultyModel.CalculateOrdered(holds, 1, 5), Is.EqualTo(first));
+            foreach (var hold in holds) hold.Duration = 200;
+            Assert.That(SticksDifficultyModel.CalculateOrdered(holds, 1, 5).Mechanical, Is.LessThan(first.Mechanical));
+            Assert.That(first.Control, Is.Positive);
+        }
+
+        [Test]
+        public void ClickHoldInspectorRetainsMarkersAndCopiesBothSides()
+        {
+            var hold = new SticksClickHold { StartTime = 1200, Duration = 600 };
+            SticksHitObject[] selection = { hold };
+            hold.EnsureLegacyEditorMarker();
+            Assert.That(SticksInspectorEdits.TryPrepare(selection, new SticksInspectorEdit { Duration = 0 }, null, out _, out _), Is.False);
+            Assert.That(SticksInspectorEdits.TryPrepare(selection, new SticksInspectorEdit { EndTime = 2100.125 }, 2000, out _, out _), Is.False);
+            Assert.That(SticksInspectorEdits.TryPrepare(selection, new SticksInspectorEdit { EndTime = 2100.125 }, null, out var edit, out var error), Is.True, error);
+            edit.Single().Apply();
+            Assert.That(SticksAuthoredBeatmapCodec.TryDecode(hold, out var restored), Is.True);
+            Assert.That(restored, Is.TypeOf<SticksClickHold>());
+            Assert.That(((SticksClickHold)restored!).Duration, Is.EqualTo(900.125));
+            Assert.That(SticksInspectorStickEdits.TryPrepare(selection, selection, null, out var both, out error), Is.True, error);
+            Assert.That(both.Additions.Single(), Is.TypeOf<SticksClickHold>());
+            Assert.That(((SticksClickHold)both.Additions.Single()).Duration, Is.EqualTo(hold.Duration));
+            Assert.That(SticksInspectorStickEdits.IsBoth(both.Selection), Is.True);
+            ((SticksClickHold)both.Additions.Single()).Duration++;
+            Assert.That(SticksInspectorStickEdits.IsBoth(both.Selection), Is.False);
+            Assert.That(SticksClickSustain.Spans(SticksClickNoteStyle.OpenArc, null), Is.EqualTo((180f, 180f)));
+            Assert.That(SticksClickSustain.Spans(SticksClickNoteStyle.OpenArc, StickSide.Left), Is.EqualTo((90f, 90f)));
+            Assert.That(SticksClickSustain.Spans(SticksClickNoteStyle.OpenArc, StickSide.Right), Is.EqualTo((90f, 90f)));
+        }
+
+        [Test]
+        public void AutoplayKeepsButtonDownAcrossSameHandStickAndOtherButton()
+        {
+            var beatmap = map(new SticksClickHold { StartTime = 1000, Duration = 1100 },
+                new SticksFlick { StartTime = 1200, Angle = 90 },
+                new SticksClick { StartTime = 1500, Side = StickSide.Right },
+                new SticksClick { StartTime = 2200 });
+            var frames = new SticksAutoGenerator(beatmap).Generate().Frames.Cast<SticksReplayFrame>().ToArray();
+            Assert.That(frames.Where(f => f.Time >= 1000 && f.Time <= 2100).All(f => f.LeftStickButton), Is.True);
+            Assert.That(frames.Single(f => f.Time == 1200).LeftStick.Y, Is.EqualTo(1).Within(0.001));
+            Assert.That(frames.Single(f => f.Time == 1500).RightStickButton, Is.True);
+            Assert.That(frames.Single(f => f.Time == 2100).LeftStickButton, Is.True);
+            Assert.That(frames.Single(f => f.Time == 2101).LeftStickButton, Is.False);
+            Assert.That(frames.Single(f => f.Time == 2200).LeftStickButton, Is.True);
         }
 
         private static Beatmap<SticksHitObject> map(params SticksHitObject[] objects)

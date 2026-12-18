@@ -10,6 +10,7 @@ using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.UserInterface;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Sprites;
+using osu.Game.Rulesets.Sticks.Configuration;
 using osu.Game.Rulesets.Sticks.Objects;
 using osu.Game.Rulesets.Sticks.Objects.Drawables;
 using osu.Game.Rulesets.Sticks.UI;
@@ -38,6 +39,7 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
         private double displayedTime;
         private double displayedApproachDuration;
         private float displayedRadius;
+        private float tailRadius;
         private float displayedAngle;
         private float displayedSpan;
         private Color4 displayedColour;
@@ -99,6 +101,12 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
             displayedTime = time ?? hitObject.StartTime;
             displayedApproachDuration = composer?.PlayerApproachDuration ?? hitObject.ApproachDuration;
             displayedRadius = SticksEditorCoordinates.RadiusAt(displayedTime, hitObject.StartTime, displayedApproachDuration);
+            if (hitObject is SticksClickHold sustain)
+            {
+                double approach = time.HasValue ? displayedApproachDuration : Math.Max(displayedApproachDuration, sustain.Duration * 1.2);
+                tailRadius = SticksEditorCoordinates.RadiusAt(displayedTime, sustain.EndTime, approach);
+                EndpointPosition = SticksPlayfield.PointAt(sustain.Side == StickSide.Left ? 180 : 0, tailRadius);
+            }
             displayedAngle = SticksEditorCoordinates.AngleAt(hitObject, displayedTime);
             displayedSpan = hitObject is SticksClick ? 360 : hitObject.PrimaryHitAngleAt(displayedTime);
 
@@ -117,6 +125,8 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
                 ? playfield?.OverlapColour ?? SticksPlayfield.OVERLAP_COLOUR
                 : playfield?.ColourFor(hitObject.Side)
                   ?? (hitObject.Side == StickSide.Left ? SticksPlayfield.LEFT_COLOUR : SticksPlayfield.RIGHT_COLOUR);
+            if (hitObject is SticksClick)
+                colour = playfield?.ClickColourFor(bothSticks ? null : hitObject.Side) ?? SticksClickPalette.Lighten(colour);
             bool changedColour = !hasColour || displayedSide != hitObject.Side || displayedColour != colour;
 
             sliceMarker?.Hide();
@@ -130,7 +140,7 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
                 sliderHead?.Hide();
                 halo?.Hide();
             }
-            else if (hitObject is SticksClick)
+            else if (hitObject is SticksClick click)
             {
                 if (halo == null)
                 {
@@ -142,7 +152,14 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
                     });
                 }
 
-                halo.SetGeometry(displayedRadius, colour);
+                halo.SetGeometry(displayedRadius, playfield?.ClickNoteStyle ?? SticksRulesetConfigManager.DEFAULT_CLICK_NOTE_STYLE,
+                    colour, bothSticks ? null : hitObject.Side, playfield?.ClearClickOverlaps == true);
+                if (hitObject is SticksClickHold)
+                    halo.SetSustain(tailRadius, colour, bothSticks ? null : hitObject.Side,
+                        display: playfield?.ClickHoldDisplay ?? SticksClickHoldDisplay.BodyOnly);
+                else
+                    halo.Sustain?.Hide();
+                playfield?.PresentClick(halo, click);
                 halo.Show();
                 head?.Hide();
                 sliderHead?.Hide();
@@ -156,6 +173,7 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
                 else if (changedColour || sliderHead.Direction != slider.InitialDirection)
                     sliderHead.SetLaneAndDirection(slider.Side, slider.InitialDirection, colour);
 
+                sliderHead.NoteStyle = playfield?.StickNoteStyle ?? SticksNoteStyle.Standard;
                 sliderHead.Angle = displayedAngle;
                 sliderHead.Span = displayedSpan;
                 sliderHead.SetRadialOffset(displayedRadius - SticksPlayfield.RadiusFor(slider.Side), true);
@@ -172,6 +190,7 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
                 else if (changedColour)
                     head.SetLane(hitObject.Side, colour);
 
+                head.NoteStyle = playfield?.StickNoteStyle ?? SticksNoteStyle.Standard;
                 head.Angle = displayedAngle;
                 head.Span = displayedSpan;
                 head.SetRadialOffset(displayedRadius - SticksPlayfield.RadiusFor(hitObject.Side), true);
@@ -254,6 +273,8 @@ namespace osu.Game.Rulesets.Sticks.Edit.Blueprints
             Vector2 local = ToLocalSpace(screenSpacePosition);
             Vector2 delta = local - SticksEditorCoordinates.Centre;
             float radius = delta.Length;
+            if (displayedObject is SticksClickHold hold && radius >= Math.Max(8, tailRadius - 8) && radius < displayedRadius - 12)
+                return hold.Side == StickSide.Left ? delta.X < 0 : delta.X >= 0;
             if (displayedObject is SticksClick)
                 return Math.Abs(radius - displayedRadius) <= 12;
 

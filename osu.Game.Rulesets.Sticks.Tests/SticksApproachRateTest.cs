@@ -148,7 +148,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
             AddStep("halo is halfway to the guide", () =>
             {
                 var halo = drawable.ChildrenOfType<SticksClickHalo>().Single();
-                double radius = (halo.DrawWidth - SticksClickHalo.STROKE_THICKNESS) / 2;
+                double radius = halo.Ring.Radius;
                 Assert.That(radius, Is.EqualTo(SticksPlayfield.GUIDE_RADIUS / 2).Within(0.001));
             });
             foreach ((float ar, double duration) in new[] { (0f, 1800d), (12f, 150d), (5f, 1200d) })

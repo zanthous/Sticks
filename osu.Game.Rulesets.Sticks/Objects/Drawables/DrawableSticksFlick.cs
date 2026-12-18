@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Generic;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
-using osu.Game.Audio;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Scoring;
@@ -13,7 +11,7 @@ using osuTK.Graphics;
 
 namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 {
-    public partial class DrawableSticksFlick : DrawableHitObject<SticksHitObject>, ISticksApproachRateAdjustable
+    public partial class DrawableSticksFlick : DrawableSticksHitObject, ISticksApproachRateAdjustable
     {
         private readonly SticksArcMarker marker;
         private readonly Container nestedContainer;
@@ -25,8 +23,6 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         public new SticksFlick HitObject => (SticksFlick)base.HitObject;
 
         public override bool HandlePositionalInput => false;
-
-        public override IEnumerable<HitSampleInfo> GetSamples() => HitObject.CreatePlayableSamples();
 
         public DrawableSticksFlick(SticksFlick hitObject)
             : base(hitObject)
@@ -63,6 +59,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
                 observedSequence = playfield.FlickSequence(HitObject.Side);
                 observedOtherSequence = playfield.FlickSequence(SticksPlayfield.OppositeSide(HitObject.Side));
             }
+            marker.NoteStyle = playfield.StickNoteStyle;
             marker.SetLane(HitObject.Side, playfield.ColourFor(HitObject.Side));
             marker.Angle = HitObject.Angle;
 

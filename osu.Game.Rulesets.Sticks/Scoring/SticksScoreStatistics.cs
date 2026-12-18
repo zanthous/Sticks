@@ -15,7 +15,7 @@ namespace osu.Game.Rulesets.Sticks.Scoring
         {
             HitEvent[] events = source.ToArray();
             HitEvent[] timingEvents = events.Where(hitEvent =>
-                hitEvent.HitObject is SticksClick or ISticksAccuracyComponent
+                hitEvent.HitObject is SticksClick and not SticksClickHold or ISticksAccuracyComponent
                 {
                     AccuracyComponent: SticksAccuracyComponent.Timing,
                 }).ToArray();

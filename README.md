@@ -23,7 +23,9 @@ Sticks is a standalone external ruleset prototype for dual-analogue controllers.
 - The left stick is blue and the right stick is red.
 - Notes and sliders travel from the center toward the circular judgment line.
 - Flick notes require entering the recharge zone, then crossing outward at the target angle near the hit time.
-- Click notes are unfilled coloured halos approaching the ring. Press L1/L2/L3 for left or R1/R2/R3 for right; Strum restricts clicks to L3/R3. Stick angle and position do not matter. Clicks can be placed alongside sliders and use timing-only 300/100/50 scoring.
+- Click notes show which side to press. Press L1/L2/L3 for left or R1/R2/R3 for right. Both sides together use the overlap colour (purple by default). Strum restricts clicks to L3/R3. Stick angle and position do not matter. Clicks can be placed alongside sliders and use timing-only 300/100/50 scoring.
+- For a **click hold**, press when the solid edge reaches the ring. Keep the button down until the hollow edge arrives. The press earns the usual click grade. Beat ticks and the tail check whether you're still holding. You can release after the tail without a separate release judgement.
+- Holding a click button lights the corresponding side, even between notes. The arc and its glow stay outside the timing ring throughout the press and the 150 ms release fade. Holding both sides lights both arcs in the overlap colour. Strum disables rim lights entirely, including for L3/R3.
 - Sliders require hitting the head and continuously following the displayed angular path with the assigned stick. After missing a head or leaving the path, returning to the path can hit subsequent ticks without another flick.
 - Sliders can stay at one angle: hit the head and keep the stick held there until they finish. Older maps with holds load as stationary sliders.
 - Flick and slider heads grade timing and angle equally. Non-perfect hits show a colored dot just outside the ring at the note's angle: green for `200`, lime for `175`, yellow for `100`, and orange for `75`. Each dot starts fading immediately and disappears after 600 ms; left-stick dots sit slightly farther out so stacked doubles remain distinct. Perfect `300` hits show no dot. Failing either required component is a miss, with audio feedback.
@@ -35,6 +37,26 @@ Sticks is a standalone external ruleset prototype for dual-analogue controllers.
 **Playfield dim** in **Settings → Rulesets → Sticks** darkens the area inside the hit circle (70% by default, adjustable from 0–100%). **Hide cursors near center** hides each stick's cursor while it is within a chosen distance of the center, from off up to 90% of the way to the hit ring, and keeps it visible while held out past that; it is off by default. If you had the old **Hide centered cursors** checkbox on, it becomes 20%, the distance it always used.
 
 Sticks automatically enables **Device: Joystick/Gamepad** as soon as you switch to Sticks, including when starting osu! with Sticks already selected. Gameplay, the editor, and the controller speed test also enable it when opened.
+
+Press **Start** to pause during gameplay. To resume with Start too, bind it to **Pause / resume gameplay** in lazer's key configuration. Lazer handles that binding first, including its hold-to-pause setting.
+
+**Click buttons** in **Settings → Rulesets → Sticks** lets you disable any of L1, L2, L3, R1, R2 and R3. All six start enabled. The switches affect taps, holds and rim lights. Strum keeps its shoulder and trigger inputs for strumming, so leave L3 and R3 enabled for clicks in that mod. Replays follow the buttons recorded during the original play.
+
+**Skin & visuals** previews left, both and right holds with your current skin and colours. The **Click note style** selection applies to gameplay and the editor. **Open arc** (default) uses exactly half the circle per hand. **Weighted halo** thickens on the side to press and uses tapered fans for holds. **Original halo** is a thin circle with a continuous hold band. **Dotted arc** uses 18 dots per half with trails on holds. A two-hand click forms a full circle. All styles except Original halo leave gaps for simultaneous stick heads.
+
+**Stick note style** starts on **Standard**. Choose **Dark outline** to put a narrow dark border around flicks and the heads of sliders and holds. The outline follows the original arc and end caps in gameplay and the editor.
+
+**Click and hold colours** defaults to **Lighter stick colours**. Taps and holds use the active stick colours with 10% white mixed in. Two-hand clicks use the same mix on the overlap colour. Choose **Match stick colours** for the original palette or **Custom** to pick separate left, right and both-hand colours. These settings leave stick notes, paths and rim lights unchanged.
+
+**Click hold display** defaults to **Body only** for every style. Keep pressing until the band or trails shrink away. Choose **Body and tail** to add a moving release marker or **Tail only** to show the marker without the band or trails. Each style remembers its own choice. Timing stays the same. Skins can replace the [press, body and tail artwork](Design/skinning.md) independently.
+
+In **Skin & visuals**, try **Clear space around stick notes** if a click blends into a flick or slider head. The left preview shows a flick crossing a hold. Only the click artwork near the stick note fades. The rest of the hold keeps its width and brightness. This is off by default. Custom press and tail images keep their original shape.
+
+The [click overlap comparison](Design/click-overlap.html) lets you scrub through a hold and compare the same notes side by side. It opens at the 10% mix. The extra designs beyond Standard and Dark outline are experiments.
+
+**Ignore beatmap hitsounds** replaces the mapper's sounds with default sounds. **Ignore beatmap hitsound volume** plays samples at 100% before your osu! volume controls. Neither setting changes the map.
+
+Each dropdown defaults to **Off** and can target **Converted** (osu! maps converted for play), **Native** (authored and saved Sticks maps), or **Both**. Upgrading with the old combined switch enabled sets each dropdown to **Both**.
 
 Sticks reads each stick exactly as the controller reports it. osu!'s **Deadzone threshold** is switched off while gameplay, the editor, or the controller speed test is open, and your value is put back afterwards. A flick triggers at the real **Flick activation** distance, and the stick recharges once it returns 24% of its travel below that (71% by default), the same in every direction. The innermost 10% reads as centred so a resting stick stays still.
 
@@ -54,10 +76,11 @@ The default converter creates coordinated two-stick patterns, independent accomp
 
 Introduced simultaneous play is reduced on beginner maps using the original osu!standard star rating: none up to 1.6★, 30% of the normal allowance at 2★, and the full allowance at 3★. Higher-rated conversions are unaffected.
 
-The **Conversion** category contains **Difficulty Adjust**, **Parity**, **Encore**, and **Solo**:
+The **Conversion** category contains **Difficulty Adjust**, **Parity**, **Encore**, **Double Encore** and **Solo**.
 
 - **Parity (PA)** expands each stick's original turns using a flexible 135° preference. It operates on the complete default conversion, preserving timing, stick assignments and slider shapes. Local rhythm and movement adjust its strength; slider endpoints count, and two beats of rest start a new phrase.
-- **Encore (EN)** adds click notes during conversion. Clicks use spaced notes, favouring nearby accents without requiring special hitsounds. Easier maps leave more time between clicks and surrounding note starts. It can be combined with Parity or Difficulty Adjust.
+- **Encore (EN)** follows the map's rhythm. Quiet passages get single clicks. Busier sections can use short exchanges, offbeat responses and occasional two-button accents. On fast streams you can press the other hand's button alongside a flick or slider. Each press lands on an existing source note. Solo keeps the gestures separate.
+- **Double Encore (DE)** uses Encore's presses and turns selected ones into holds. You might hold one button while tapping the other, or hold both through a short accent. A two-button hold ends on both sides together. Neither default conversion nor regular Encore generates click holds. Authored holds play without a mod. Both Encore mods are unranked.
 - **Solo (SO)** converts without simultaneous two-stick play. Sequential notes can still use either stick.
 
 These conversion mods preserve authored Sticks maps. Simultaneous opposite-stick directional heads align to their circular midpoint when their visible arcs overlap by at least half of the narrower arc. These doubles render at exactly the same angle, and intentional exact stacks survive Parity. Exactly stacked heads have a diamond collar around their shared aiming tick until either head is judged. The local `mapreference/` folder is excluded from Git; its maps informed the [reference analysis and experiment notes](Design/converter-experiments.md).
@@ -82,6 +105,13 @@ The default local build requires the .NET 10 SDK and uses the osu! NuGet package
 ```powershell
 dotnet restore .\osu.Game.Rulesets.Sticks.sln
 dotnet test .\osu.Game.Rulesets.Sticks.sln -c Release
+```
+
+For a local build with the community leaderboard enabled, use the following test command after restore. A build without `SticksLeaderboardUrl` or `STICKS_LEADERBOARD_URL` leaves the leaderboard disabled.
+
+```powershell
+$origin = (Get-Content -Raw -LiteralPath .\leaderboard\openapi.json | ConvertFrom-Json).servers[0].url
+dotnet test .\osu.Game.Rulesets.Sticks.sln -c Release "-p:SticksLeaderboardUrl=$origin"
 ```
 
 Copy the resulting DLL into the `rulesets` directory inside lazer's data folder, then restart lazer:
@@ -112,11 +142,13 @@ Sticks has a circular editor inside osu!lazer. To start from an imported song:
 3. Choose **Create blank Sticks difficulty** to keep the song, metadata, and timing but map from scratch, or **Create editable converted Sticks difficulty** to use the converter as a starting point.
 4. The new database-backed Sticks difficulty opens directly in lazer's editor.
 
-Use the left editor toolbox (or number keys) to select Flick, Slider, or Click:
+Use the left editor toolbox or number keys to select Flick, Slider, Click or Click Hold.
 
 - When placing a note, click just outside the ring for the left stick or just inside it for the right stick. Farther outside selects both sticks: a purple preview places an exact pair with one undo step. This also works for click halos and sliders. Outside the placement area, no preview is drawn.
 - Flick: click near the ring to place the note.
-- Click: select the Click tool and place a halo. The placement angle does not affect gameplay.
+- **Click (4)** places a tap. The placement angle does not affect gameplay.
+- **Click Hold (5)** places a button sustain. Click to set the press, scroll to the end time, then click again or release the held mouse button. Set the duration or end time in the inspector. Both hands can be placed in one undo step. A held button can overlap a flick or slider on that hand. Leave room to release it before the next click on that side.
+- On the timeline, click holds run above the stick notes. The blue **L** row sits above the red **R** row. Drag the line to move a hold or its round end to resize it. Select a hold to show its hitsound control below the notes.
 - Slider: click near the ring to start, trace an arc for movement or stay at the same angle for a stationary slider, then scroll to the end time. Left-click (or release a held left button) finishes; right-click places the point and starts the next span. Mouse distance never changes duration. Ctrl+Z cancels an unfinished point before undoing earlier edits.
 - Selected slider: drag its endpoint on the timeline to change duration.
 - Selected slider: click a point handle to inspect that point, or anywhere else on the slider to inspect its head. The selection outline follows the point being edited. Drag a point handle to move that point. Timing stays fixed, and moving a point keeps later endpoints in place. Hold Shift to snap to 15° increments.

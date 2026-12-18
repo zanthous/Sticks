@@ -5,6 +5,7 @@ using NUnit.Framework;
 using osu.Framework;
 using osu.Framework.Platform;
 using osu.Framework.Testing;
+using osu.Game.Rulesets.Sticks.Configuration;
 using osu.Game.Tests.Visual;
 
 namespace osu.Game.Rulesets.Sticks.Tests
@@ -31,6 +32,35 @@ namespace osu.Game.Rulesets.Sticks.Tests
                         Thread.Sleep(10);
                     if (!game.IsLoaded)
                         throw new InvalidOperationException("The graphics host could not start. Check the runtime log for the renderer failure.");
+
+                    using (var layers = new SticksClickVisualTest())
+                    {
+                        layers.CheckHoldLayerPixels(host);
+                        game.RunTestBlocking(layers);
+                    }
+
+                    using (var preview = new SticksClickVisualTest())
+                    {
+                        preview.CheckPreviewClearancePixels(host);
+                        game.RunTestBlocking(preview);
+                    }
+
+                    foreach (var style in Enum.GetValues<SticksClickNoteStyle>())
+                    {
+                        using var scene = new SticksClickGameplayTest();
+                        scene.TestHoldTracksEachButtonAndRewinds(style);
+                        game.RunTestBlocking(scene);
+                        using var crossing = new SticksClickVisualTest();
+                        crossing.TestClearanceDuringHold(style);
+                        game.RunTestBlocking(crossing);
+                    }
+
+                    using (var skin = new SticksSkinningTest())
+                    {
+                        skin.TestHoldBodyAndTailAreIndependentlySkinnable();
+                        skin.TearDownSkinResources();
+                        game.RunTestBlocking(skin);
+                    }
 
                     foreach (Action<SticksGameplayResourceTest> configure in new Action<SticksGameplayResourceTest>[]
                              {

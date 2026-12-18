@@ -37,6 +37,7 @@ function call(env, path, body, auth = token) {
 const read = async (env, sql, ...args) => env.DB.prepare(sql).bind(...args).all();
 const cachePublicToken = env => env.DB.prepare("INSERT INTO service_tokens VALUES('osu','public-token',?)").bind(timestamp() + 3600).run();
 const mapMetadata = id => ({ id, beatmapset_id: 10, checksum: md5, mode_int: 0, ranked: 1 });
+const waiting = { ruleset: "sticks", accepted: false, pending: true };
 const scopedPath = (ruleset, resource) => `/v1/rulesets/${ruleset}/${resource}`;
 function enableTestRuleset(env, policy = {}) {
   env.RULESETS["test-mode"] = { ...env.RULESETS.sticks, ...policy };
@@ -311,8 +312,9 @@ test("separate Worker instances share one in-flight upstream lease", async () =>
   } finally { release(); globalThis.fetch = originalFetch; }
 });
 
-test("simultaneous submissions share a map refresh, then use its published cache", async () => {
+test("simultaneous submissions share a map refresh, then use its published cache", async t => {
   const env = await setup(), originalFetch = globalThis.fetch;
+  t.mock.method(console, "log", () => {});
   await cachePublicToken(env);
   let release, announce, calls = 0;
   const started = new Promise(resolve => { announce = resolve; });
@@ -321,12 +323,12 @@ test("simultaneous submissions share a map refresh, then use its published cache
     globalThis.fetch = async () => { calls++; announce(); await pending; return Response.json(mapMetadata(2)); };
     const first = call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }));
     await started;
-    const second = await call({ ...env }, "/v1/rulesets/sticks/scores", score({ beatmapId: 2, pp: 200 }));
-    assert.equal(second.status, 429);
-    assert.ok(Number(second.headers.get("Retry-After")) > 0);
+    const second = await call({ ...env }, "/v1/rulesets/sticks/scores", score({ scoreId: "2".repeat(32), beatmapId: 2, pp: 200 }));
+    assert.deepEqual(await second.json(), waiting);
     assert.equal(calls, 1);
-    release(); assert.equal((await first).status, 200);
-    assert.equal((await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2, pp: 200 }))).status, 200);
+    release(); assert.equal((await (await first).json()).accepted, true);
+    await env.DB.prepare("UPDATE service_tokens SET expires=?").bind(timestamp() + 86400).run();
+    await worker.scheduled({}, env);
     assert.equal(calls, 1);
     assert.equal((await read(env, "SELECT pp FROM scores WHERE map_id=2")).results[0].pp, 200);
   } finally { release(); globalThis.fetch = originalFetch; }
@@ -346,7 +348,7 @@ test("concurrent cache misses also deduplicate public-token refreshes", async ()
     };
     const first = call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }));
     await started;
-    assert.equal((await call({ ...env }, "/v1/rulesets/sticks/scores", score({ beatmapId: 3 }))).status, 429);
+    assert.deepEqual(await (await call({ ...env }, "/v1/rulesets/sticks/scores", score({ beatmapId: 3 }))).json(), waiting);
     assert.equal(urls.length, 1);
     release(); assert.equal((await first).status, 200);
     assert.equal(urls.filter(url => url.endsWith("/oauth/token")).length, 1);
@@ -354,9 +356,10 @@ test("concurrent cache misses also deduplicate public-token refreshes", async ()
   } finally { release(); globalThis.fetch = originalFetch; }
 });
 
-test("failed and missing map lookups cool down for a minute without accepting stale metadata", async () => {
+test("failed and missing map lookups cool down for a minute without accepting stale metadata", async t => {
   const env = await setup(), originalFetch = globalThis.fetch, originalNow = Date.now;
-  await cachePublicToken(env);
+  t.mock.method(console, "log", () => {});
+  await env.DB.prepare("INSERT INTO service_tokens VALUES('osu','public-token',?)").bind(timestamp() + 86400).run();
   await addMap(env, 2);
   await env.DB.prepare("UPDATE maps SET checked_at=0 WHERE id=2").bind().run();
   let time = originalNow(), calls = 0;
@@ -365,15 +368,17 @@ test("failed and missing map lookups cool down for a minute without accepting st
     globalThis.fetch = async () => { calls++; time += 10000; return new Response(null, { status: 404 }); };
     assert.equal((await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }))).status, 422);
     time += 59000;
-    const blocked = await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }));
-    assert.equal(blocked.status, 429);
-    assert.equal(blocked.headers.get("Retry-After"), "1");
+    assert.deepEqual(await (await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }))).json(), waiting);
+    await worker.scheduled({}, env);
     assert.equal(calls, 1);
+    assert.equal((await read(env, "SELECT * FROM pending_scores")).results.length, 1, "Still cooling down: keeps waiting");
     assert.equal((await read(env, "SELECT * FROM scores")).results.length, 0);
     assert.equal((await read(env, "SELECT blocked_until FROM osu_api_state")).results[0].blocked_until, 0);
     time += 1000;
-    assert.equal((await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }))).status, 422);
+    await worker.scheduled({}, env);
     assert.equal(calls, 2);
+    assert.equal((await read(env, "SELECT * FROM pending_scores")).results.length, 0, "osu! has no such map: dropped");
+    assert.equal((await read(env, "SELECT * FROM scores")).results.length, 0);
   } finally { globalThis.fetch = originalFetch; Date.now = originalNow; }
 });
 
@@ -393,12 +398,9 @@ test("osu! rate limits pause all uncached requests but cached scores and leaderb
   try {
     Date.now = () => time;
     globalThis.fetch = async () => { calls++; return new Response(null, { status: 429, headers: { "Retry-After": "120" } }); };
-    const failed = await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 2 }));
-    assert.equal(failed.status, 503);
-    assert.equal(failed.headers.get("Retry-After"), "120");
-    const other = await call({ ...env }, "/v1/rulesets/sticks/scores", score({ beatmapId: 3 }));
-    assert.equal(other.status, 503);
-    assert.equal(other.headers.get("Retry-After"), "120");
+    for (const beatmapId of [2, 3])
+      assert.deepEqual(await (await call({ ...env }, "/v1/rulesets/sticks/scores", score({ beatmapId }))).json(), waiting);
+    assert.equal((await read(env, "SELECT blocked_until FROM osu_api_state")).results[0].blocked_until, time + 120000);
     assert.equal((await call(env, "/v1/rulesets/sticks/scores", score())).status, 200);
     assert.equal((await call(env, "/v1/rulesets/sticks/leaderboard")).status, 200);
     assert.equal((await call(env, "/v1/rulesets/sticks/policy")).status, 200);
@@ -665,6 +667,145 @@ test("a token renewal gives way to a pause or a request in flight without sendin
     }
   } finally { globalThis.fetch = originalFetch; Date.now = originalNow; }
 });
+
+test("requests to osu! leave through Gateway, and only a failed connection falls back to a plain fetch", async t => {
+  const env = await setup(), originalFetch = globalThis.fetch, logs = [];
+  t.mock.method(console, "warn", (...args) => logs.push(args[0]));
+  const sent = [];
+  let gateway = async () => Response.json({ via: "gateway" });
+  env.OSU_EGRESS = { fetch: async (url, options) => { sent.push(["gateway", url, options]); return gateway(); } };
+  const reset = () => { sent.length = 0; logs.length = 0; return env.DB.prepare("UPDATE osu_api_state SET next_request_at=0,blocked_until=0,failures=0").bind().run(); };
+  try {
+    globalThis.fetch = async (url, options) => { sent.push(["direct", url, options]); return Response.json({ via: "direct" }); };
+    const options = { method: "POST", headers: { Authorization: "Bearer sample" }, body: "{}" };
+    assert.deepEqual(await osuRequest(env, "/oauth/token", options), { via: "gateway" });
+    assert.deepEqual(sent.map(s => s.slice(0, 2)), [["gateway", "https://osu.ppy.sh/oauth/token"]]);
+    const { signal, ...rest } = sent[0][2];
+    assert.ok(signal instanceof AbortSignal);
+    assert.deepEqual(rest, { ...options, redirect: "manual" });
+
+    await reset(); gateway = async () => { throw new Error("Workers VPC could not connect"); };
+    assert.deepEqual(await osuRequest(env, "/api/v2/me"), { via: "direct" });
+    assert.deepEqual(sent.map(s => s[0]), ["gateway", "direct"]);
+    assert.deepEqual(logs, ["osu_egress_unavailable"]);
+
+    await reset(); gateway = async () => new Response(null, { status: 429 });
+    await assert.rejects(osuRequest(env, "/api/v2/me"), e => e.status === 503);
+    assert.deepEqual(sent.map(s => s[0]), ["gateway"], "A refusal is respected, not retried from another address");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+// A clock the pacing waits advance, osu! answering as told, and a token that is not due for renewal.
+async function withOsu(t, run) {
+  const env = await setup(), originalFetch = globalThis.fetch, originalNow = Date.now, originalTimeout = globalThis.setTimeout;
+  const logs = [];
+  t.mock.method(console, "log", (...args) => logs.push(args));
+  t.mock.method(console, "warn", (...args) => logs.push(args));
+  const osu = { time: originalNow(), refuse: true, lookups: [], answer: id => Response.json(mapMetadata(id)), logs,
+    submit: async overrides => {
+      const response = await call(env, "/v1/rulesets/sticks/scores", score(overrides));
+      return response.status === 200 ? response.json() : response.status;
+    },
+    pending: async () => (await read(env, "SELECT map_id,score_id,pp FROM pending_scores ORDER BY map_id")).results,
+    nextRun: async () => { osu.time += 300000; await worker.scheduled({}, env); } };
+  try {
+    Date.now = () => osu.time;
+    globalThis.setTimeout = (callback, delay) => { osu.time += delay; callback(); return 0; };
+    await env.DB.prepare("INSERT INTO service_tokens VALUES('osu','public-token',?)").bind(timestamp() + 40 * 86400).run();
+    await env.DB.prepare("UPDATE sessions SET expires=?").bind(timestamp() + 30 * 86400).run();
+    globalThis.fetch = async url => {
+      const id = Number(url.match(/^https:\/\/osu\.ppy\.sh\/api\/v2\/beatmaps\/(\d+)$/)[1]);
+      osu.lookups.push(id);
+      return osu.refuse ? new Response("<html>", { status: 429, headers: { "Content-Type": "text/html" } }) : osu.answer(id);
+    };
+    await run(env, osu);
+  } finally { globalThis.fetch = originalFetch; Date.now = originalNow; globalThis.setTimeout = originalTimeout; }
+}
+
+test("while osu! refuses, new maps wait, known maps count, and the scheduled job finishes the rest", async t => withOsu(t, async (env, osu) => {
+  const id = n => String(n).repeat(32);
+  assert.deepEqual(await osu.submit({ beatmapId: 2, scoreId: id(2) }), waiting);
+  assert.deepEqual(await osu.submit({ beatmapId: 3, scoreId: id(3) }), waiting);
+  assert.deepEqual(await osu.submit({ beatmapId: 1 }), { ruleset: "sticks", accepted: true }, "A known map is unaffected");
+  assert.deepEqual(osu.lookups, [2], "The second new map waits without asking osu! again");
+  const { count } = (await read(env, "SELECT count FROM limits WHERE key='submit:42'")).results[0];
+  for (let sync = 0; sync < 300; sync++) assert.deepEqual(await osu.submit({ beatmapId: 2, scoreId: id(2) }), waiting);
+  assert.equal((await read(env, "SELECT count FROM limits WHERE key='submit:42'")).results[0].count, count, "Repeated offers are free");
+  assert.deepEqual(osu.lookups, [2]);
+
+  for (let hour = 0; hour < 12; hour++) await osu.nextRun();
+  assert.equal(osu.lookups.length, 13, "One request per run while osu! refuses");
+  assert.equal((await osu.pending()).length, 2);
+  assert.ok((await read(env, "SELECT blocked_until FROM osu_api_state")).results[0].blocked_until < osu.time, "Sign-ins are not paused by it");
+
+  osu.refuse = false;
+  await osu.nextRun();
+  assert.deepEqual(await osu.pending(), []);
+  const { entries } = await (await call(env, "/v1/rulesets/sticks/leaderboard")).json();
+  assert.ok(Math.abs(entries[0].pp - 100 * (1 + 0.95 + 0.95 ** 2)) < 1e-9, "All three scores are ranked");
+  assert.deepEqual(osu.logs.at(-1), ["pending_scores_checked", { saved: 2, dropped: 0 }]);
+  const before = osu.lookups.length;
+  assert.deepEqual(await osu.submit({ beatmapId: 2, scoreId: id(2) }), { ruleset: "sticks", accepted: true }, "The next sync is told, so its replay follows");
+  assert.equal(osu.lookups.length, before);
+}));
+
+test("only a player's best waiting play per map is kept", async t => withOsu(t, async (env, osu) => {
+  await osu.submit({ beatmapId: 2, scoreId: "2".repeat(32), pp: 100 });
+  assert.deepEqual(await osu.submit({ beatmapId: 2, scoreId: "3".repeat(32), pp: 90 }), waiting);
+  assert.deepEqual(await osu.pending(), [{ map_id: 2, score_id: "2".repeat(32), pp: 100 }]);
+  assert.deepEqual(await osu.submit({ beatmapId: 2, scoreId: "4".repeat(32), pp: 120 }), waiting);
+  assert.deepEqual(await osu.pending(), [{ map_id: 2, score_id: "4".repeat(32), pp: 120 }]);
+  // A better play that arrives while the older one is being checked survives the check.
+  osu.refuse = false;
+  osu.answer = async id => {
+    await env.DB.prepare("UPDATE pending_scores SET score_id=?,pp=130,summary=?").bind("5".repeat(32), JSON.stringify(score({ beatmapId: 2, scoreId: "5".repeat(32), pp: 130 }))).run();
+    return Response.json(mapMetadata(id));
+  };
+  await osu.nextRun();
+  assert.deepEqual(await osu.pending(), [{ map_id: 2, score_id: "5".repeat(32), pp: 130 }]);
+  await osu.nextRun();
+  assert.deepEqual(await osu.pending(), []);
+  assert.equal((await read(env, "SELECT pp FROM scores WHERE map_id=2")).results[0].pp, 130);
+}));
+
+test("waiting scores that can never count are dropped, with the same rules as a direct submission", async t => withOsu(t, async (env, osu) => {
+  await env.DB.prepare("INSERT INTO users VALUES(43,'Banned')").bind().run();
+  await env.DB.prepare("INSERT INTO sessions VALUES(?,43,?)").bind(await digest("b".repeat(64)), timestamp() + 3600).run();
+  for (const [beatmapId, change] of [[2, {}], [3, {}], [4, { sourceMd5: "f".repeat(32) }], [5, {}]])
+    assert.deepEqual(await osu.submit({ beatmapId, ...change }), waiting);
+  assert.deepEqual(await (await call(env, "/v1/rulesets/sticks/scores", score({ beatmapId: 5, userId: 43 }), "b".repeat(64))).json(), waiting);
+  await env.DB.prepare("INSERT INTO banned_users VALUES(43)").bind().run();
+  osu.refuse = false;
+  osu.answer = id => id === 2 ? new Response(null, { status: 404 }) : Response.json({ ...mapMetadata(id), ranked: id === 3 ? 0 : 1 });
+  await osu.nextRun();
+  assert.deepEqual(await osu.pending(), []);
+  assert.deepEqual((await read(env, "SELECT user_id,map_id FROM scores")).results, [{ user_id: 42, map_id: 5 }]);
+  assert.deepEqual(osu.logs.at(-1), ["pending_scores_checked", { saved: 1, dropped: 4 }]);
+
+  osu.refuse = true; osu.time += 60000;
+  await osu.submit({ beatmapId: 6 });
+  env.RULESETS.sticks.difficultyVersion++;
+  await osu.nextRun();
+  assert.deepEqual(await osu.pending(), [], "Outdated pp version: the game sends a recalculated score");
+}));
+
+test("waiting scores are bounded per player, checked in turn and expire", async t => withOsu(t, async (env, osu) => {
+  for (let beatmapId = 2; beatmapId <= 101; beatmapId++) assert.deepEqual(await osu.submit({ beatmapId }), waiting);
+  assert.equal(await osu.submit({ beatmapId: 102 }), 503, "The 101st is refused as before");
+  assert.equal((await osu.pending()).length, 100);
+  assert.deepEqual(await osu.submit({ beatmapId: 2, scoreId: "2".repeat(32), pp: 200 }), waiting, "A better play still replaces");
+
+  // A map osu! never answers for goes to the back instead of blocking the rest.
+  osu.refuse = false;
+  osu.answer = id => id === 3 ? new Response(null, { status: 500 }) : Response.json(mapMetadata(id));
+  osu.lookups.length = 0;
+  for (let run = 0; run < 12; run++) await osu.nextRun();
+  assert.deepEqual((await osu.pending()).map(row => row.map_id), [3]);
+  assert.ok(osu.lookups.filter(id => id === 3).length <= 3);
+  osu.time += 30 * 86400000;
+  await osu.nextRun();
+  assert.deepEqual(await osu.pending(), []);
+}));
 
 test("the same player, map and score ID have independent PBs, totals and ranks per ruleset", async () => {
   const env = await setup(); enableTestRuleset(env);

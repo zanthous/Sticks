@@ -65,9 +65,24 @@ namespace osu.Game.Rulesets.Sticks.Replays
                                        .Concat(starts.Zip(starts.Skip(1), (a, b) => a + (b - a) / 2)).ToArray();
             var leftPresses = clicks.Where(click => click.Side == StickSide.Left).Select(click => click.StartTime).ToHashSet();
             var rightPresses = clicks.Where(click => click.Side == StickSide.Right).Select(click => click.StartTime).ToHashSet();
-            foreach (double time in left.Times.Concat(right.Times).Concat(clickTimes).Distinct().OrderBy(time => time))
+            var holds = clicks.OfType<SticksClickHold>().OrderBy(h => h.StartTime).ToArray();
+            var edges = holds.SelectMany(h => h.NestedHitObjects.Select(n => n.StartTime)
+                                                 .Append(h.EndTime).Append(h.EndTime + 1));
+            int holdIndex = 0;
+            double leftUntil = double.NegativeInfinity, rightUntil = double.NegativeInfinity;
+            foreach (double time in left.Times.Concat(right.Times).Concat(clickTimes).Concat(edges).Distinct().OrderBy(time => time))
+            {
+                while (holdIndex < holds.Length && holds[holdIndex].StartTime <= time)
+                {
+                    var hold = holds[holdIndex++];
+                    if (hold.Side == StickSide.Left) leftUntil = Math.Max(leftUntil, hold.EndTime);
+                    else rightUntil = Math.Max(rightUntil, hold.EndTime);
+                }
+
                 Frames.Add(new SticksReplayFrame(time, left.ValueAt(time), right.ValueAt(time),
-                    leftStickButton: leftPresses.Contains(time), rightStickButton: rightPresses.Contains(time)));
+                    leftStickButton: time <= leftUntil || leftPresses.Contains(time),
+                    rightStickButton: time <= rightUntil || rightPresses.Contains(time)));
+            }
         }
 
         private static void addFlick(StickTrack track, SticksFlick flick)

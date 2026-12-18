@@ -45,6 +45,15 @@
 			"migrations_dir": "migrations"
 		}
 	],
+	// Sends requests to osu! out through Cloudflare Gateway instead of the address all Workers share. Needs a Zero Trust
+	// team (the free plan is enough). Without one, remove this block and the service calls osu! directly.
+	"vpc_networks": [
+		{
+			"binding": "OSU_EGRESS",
+			"network_id": "cf1:network",
+			"remote": true
+		}
+	],
 	// Private bucket: do not enable public r2.dev access.
 	"r2_buckets": [
 		{

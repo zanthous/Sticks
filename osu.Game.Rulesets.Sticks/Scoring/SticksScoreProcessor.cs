@@ -35,11 +35,22 @@ namespace osu.Game.Rulesets.Sticks.Scoring
         {
             SticksClick.TimingWeight => 0,
             ISticksAccuracyComponent { AccuracyComponent: SticksAccuracyComponent.Angle } => 0,
-            SticksClick or SticksSlice => 2 * base.GetComboScoreChange(result),
+            SticksClick and not SticksClickHold or SticksSlice => 2 * base.GetComboScoreChange(result),
             // Timing owns the entire head's combo contribution, including aim's half.
             ISticksAccuracyComponent { AccuracyComponent: SticksAccuracyComponent.Timing } => 2 * base.GetComboScoreChange(result),
             _ => base.GetComboScoreChange(result),
         };
+
+        protected override double ComputeTotalScore(double comboProgress, double accuracyProgress, double bonusPortion)
+        {
+            // Heads, ticks and tails have different weights. Simultaneous judgements can
+            // reach us in a different order from simulation, changing which weight gets
+            // each combo multiplier. Only a complete, exact full combo earns the full term.
+            if (MaximumCombo > 0 && Combo.Value == MaximumCombo && accuracyProgress == 1 && Accuracy.Value == 1)
+                comboProgress = 1;
+
+            return base.ComputeTotalScore(comboProgress, accuracyProgress, bonusPortion);
+        }
 
         protected override void ApplyScoreChange(JudgementResult result)
         {

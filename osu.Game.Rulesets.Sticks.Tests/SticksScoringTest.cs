@@ -244,6 +244,72 @@ namespace osu.Game.Rulesets.Sticks.Tests
             });
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TestPerfectScoreIsIndependentOfSimultaneousHeadAndCheckpointOrder(bool clickHold)
+        {
+            SticksHitObject sustain = clickHold
+                ? new SticksClickHold { StartTime = 1000, Duration = 1000 }
+                : new SticksSlider { StartTime = 1000, Duration = 1000, ArcAngle = 80 };
+            var map = createBeatmap(sustain,
+                new SticksFlick { StartTime = 1500, Side = StickSide.Right },
+                new SticksFlick { StartTime = 2000, Side = StickSide.Right });
+            var processor = new SticksScoreProcessor(new SticksRuleset());
+            processor.ApplyBeatmap(map);
+            // Input can resolve a head before another drawable's tick or tail in the same frame.
+            var results = map.HitObjects.SelectMany(enumerateRecursively).OrderBy(n => n.GetEndTime())
+                .ThenBy(n => n is SticksHoldTick or SticksSliderTick or SticksHoldTail or SticksSliderTail)
+                .Select(n => new JudgementResult(n, n.Judgement) { Type = n.Judgement.MaxResult }).ToArray();
+            foreach (var r in results)
+                processor.ApplyResult(r);
+            Assert.That(processor.Accuracy.Value, Is.EqualTo(1));
+            Assert.That(processor.Combo.Value, Is.EqualTo(processor.MaximumCombo));
+            Assert.That(processor.TotalScore.Value, Is.EqualTo(1_000_000));
+
+            var tail = results.Last();
+            processor.RevertResult(tail);
+            Assert.That(processor.TotalScore.Value, Is.LessThan(1_000_000));
+            tail.Type = HitResult.IgnoreMiss;
+            processor.ApplyResult(tail);
+            Assert.That(processor.TotalScore.Value, Is.LessThan(1_000_000));
+            processor.RevertResult(tail);
+            tail.Type = HitResult.SliderTailHit;
+            processor.ApplyResult(tail);
+            Assert.That(processor.TotalScore.Value, Is.EqualTo(1_000_000));
+        }
+
+        [Test]
+        public void TestSingleReorderedTailOnALongMapCannotCostOnePoint()
+        {
+            // 533 heads, 133 ticks, 235 tails. Swap just the 60th combo's tail with the
+            // next simultaneous head, keeping every individual grade perfect.
+            var notes = new List<SticksHitObject>();
+            for (int i = 0; i < 533; i++)
+            {
+                double time = (i + 1) * 1000;
+                notes.Add(i < 235
+                    ? new SticksSlider { StartTime = time, Duration = i == 19 ? 1000 : i < 133 ? 800 : 300, Side = (StickSide)(i % 2) }
+                    : new SticksFlick { StartTime = time });
+            }
+            var map = createBeatmap(notes.ToArray());
+            var processor = new SticksScoreProcessor(new SticksRuleset());
+            processor.ApplyBeatmap(map);
+            var results = map.HitObjects.SelectMany(enumerateRecursively).OrderBy(n => n.GetEndTime())
+                .ThenBy(n => n is SticksSliderTail)
+                .Select(n => new JudgementResult(n, n.Judgement) { Type = n.Judgement.MaxResult }).ToArray();
+            foreach (var r in results)
+                processor.ApplyResult(r);
+            Assert.That(processor.Combo.Value, Is.EqualTo(901));
+            Assert.That(processor.Statistics[HitResult.Great], Is.EqualTo(1066));
+            Assert.That(processor.Statistics[HitResult.LargeTickHit], Is.EqualTo(133));
+            Assert.That(processor.Statistics[HitResult.SliderTailHit], Is.EqualTo(235));
+            Assert.That(processor.TotalScore.Value, Is.EqualTo(1_000_000));
+            processor.RevertResult(results.Last());
+            results.Last().Type = HitResult.Ok;
+            processor.ApplyResult(results.Last());
+            Assert.That(processor.TotalScore.Value, Is.LessThan(1_000_000));
+        }
+
         [Test]
         public void TestEitherComponentMissMakesWholeNoteMiss()
         {

@@ -50,6 +50,10 @@ namespace osu.Game.Rulesets.Sticks.UI
         private readonly BindableFloat perspective = new BindableFloat();
         private readonly BindableBool sliderTrackingSparks = new BindableBool();
         private readonly BindableBool sliderHeadFollowsPath = new BindableBool();
+        private readonly Bindable<SticksNoteStyle> stickNoteStyle = new Bindable<SticksNoteStyle>();
+        private readonly Bindable<SticksClickNoteStyle> clickNoteStyle = new Bindable<SticksClickNoteStyle>();
+        private readonly Bindable<SticksClickHoldDisplay> holdDisplay = new Bindable<SticksClickHoldDisplay>();
+        private readonly BindableBool clearClickOverlaps = new BindableBool();
         private readonly Bindable<SticksHitEffectMode> hitEffects = new Bindable<SticksHitEffectMode>(SticksHitEffectMode.Perfect);
         private readonly BindableBool showCursorTrails = new BindableBool();
         private readonly BindableBool useSkinColours = new BindableBool(true);
@@ -116,6 +120,20 @@ namespace osu.Game.Rulesets.Sticks.UI
             Config.BindWith(SticksRulesetSetting.SliderHeadFollowsPath, sliderHeadFollowsPath);
             sliderHeadFollowsPath.BindValueChanged(enabled =>
                 ((SticksPlayfield)Playfield).SliderHeadFollowsPath = enabled.NewValue, true);
+            Config.BindWith(SticksRulesetSetting.StickNoteStyle, stickNoteStyle);
+            stickNoteStyle.BindValueChanged(style => ((SticksPlayfield)Playfield).StickNoteStyle = style.NewValue, true);
+            ((SticksPlayfield)Playfield).ClickColours.Bind(Config);
+            Config.BindWith(SticksRulesetSetting.ClickNoteStyle, clickNoteStyle);
+            Config.BindWith(SticksRulesetSetting.ClearClickOverlaps, clearClickOverlaps);
+            clearClickOverlaps.BindValueChanged(value => ((SticksPlayfield)Playfield).ClearClickOverlaps = value.NewValue, true);
+            ((SticksPlayfield)Playfield).BindClickButtons(Config);
+            holdDisplay.BindValueChanged(display => ((SticksPlayfield)Playfield).ClickHoldDisplay = display.NewValue);
+            clickNoteStyle.BindValueChanged(style =>
+            {
+                ((SticksPlayfield)Playfield).ClickNoteStyle = style.NewValue;
+                holdDisplay.UnbindBindings();
+                Config.BindWith(SticksRulesetConfigManager.HoldDisplaySetting(style.NewValue), holdDisplay);
+            }, true);
             Config.BindWith(SticksRulesetSetting.HitEffects, hitEffects);
             hitEffects.BindValueChanged(mode =>
                 ((SticksPlayfield)Playfield).HitEffects = mode.NewValue, true);

@@ -1052,6 +1052,38 @@ namespace osu.Game.Rulesets.Sticks.Tests
         }
 
         [Test]
+        public void TestDisabledClickButtonsFilteredInReplayExceptForStrumActions()
+        {
+            using var config = new SticksRulesetConfigManager(null, new SticksRuleset().RulesetInfo);
+            using var playfield = new SticksPlayfield();
+            playfield.BindClickButtons(config);
+            foreach (string field in new[] { "leftShoulderPressed", "rightShoulderPressed", "leftStickPressed", "rightStickPressed" })
+                setPrivateField(playfield, field, true);
+            setPrivateField(playfield, "leftTrigger", 1f);
+            setPrivateField(playfield, "rightTrigger", 1f);
+            using var recorder = new SticksReplayRecorder(new Score(), playfield);
+            var capture = typeof(SticksReplayRecorder).GetMethod("captureFrame", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            bool[] sample()
+            {
+                var frame = (SticksReplayFrame)capture.Invoke(recorder, new object[] { 1234d })!;
+                return new[] { frame.LeftShoulder, frame.LeftTrigger, frame.LeftStickButton, frame.RightShoulder, frame.RightTrigger, frame.RightStickButton };
+            }
+
+            var preferences = new[] { SticksRulesetSetting.ClickL1, SticksRulesetSetting.ClickL2, SticksRulesetSetting.ClickL3,
+                SticksRulesetSetting.ClickR1, SticksRulesetSetting.ClickR2, SticksRulesetSetting.ClickR3 };
+            for (int mask = 0; mask < 64; mask++)
+            {
+                bool[] enabled = Enumerable.Range(0, 6).Select(i => (mask & (1 << i)) != 0).ToArray();
+                for (int i = 0; i < preferences.Length; i++)
+                    config.SetValue(preferences[i], enabled[i]);
+                playfield.StrumMode = false;
+                Assert.That(sample(), Is.EqualTo(enabled));
+                playfield.StrumMode = true;
+                Assert.That(sample(), Is.EqualTo(new[] { true, true, enabled[2], true, true, enabled[5] }));
+            }
+        }
+
+        [Test]
         public void TestReplayRecorderCapturesBothPhysicalSticksWithoutDistanceRemapping()
         {
             var playfield = new SticksPlayfield

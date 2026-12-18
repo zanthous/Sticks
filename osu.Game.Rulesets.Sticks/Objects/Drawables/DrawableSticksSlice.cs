@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Generic;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
-using osu.Game.Audio;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Scoring;
@@ -13,7 +11,7 @@ using osuTK.Graphics;
 
 namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 {
-    public partial class DrawableSticksSlice : DrawableHitObject<SticksHitObject>, ISticksApproachRateAdjustable
+    public partial class DrawableSticksSlice : DrawableSticksHitObject, ISticksApproachRateAdjustable
     {
         private readonly SticksSliceMarker marker;
         private readonly Container nestedContainer;
@@ -25,7 +23,6 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 
         public new SticksSlice HitObject => (SticksSlice)base.HitObject;
         public override bool HandlePositionalInput => false;
-        public override IEnumerable<HitSampleInfo> GetSamples() => HitObject.CreatePlayableSamples();
 
         public DrawableSticksSlice(SticksSlice note) : base(note)
         {

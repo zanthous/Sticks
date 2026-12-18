@@ -154,6 +154,7 @@ namespace osu.Game.Rulesets.Sticks.Edit
                 SticksSlider => new SticksSlider(),
                 SticksHold => new SticksHold(),
                 SticksSlice slice => new SticksSlice { Direction = slice.Direction },
+                SticksClickHold click => new SticksClickHold { Duration = click.Duration },
                 SticksClick => new SticksClick(),
                 SticksFlick => new SticksFlick(),
                 _ => throw new InvalidOperationException("Unsupported stick-edit source."),
@@ -264,7 +265,7 @@ namespace osu.Game.Rulesets.Sticks.Edit
                            && Enumerable.Range(0, left.SegmentCount + 1).All(index => left.NodeSizeAt(index) == right.NodeSizeAt(index))
                            && Enumerable.Range(0, left.SegmentCount).All(index => left.SegmentArcAngleAt(index) == right.SegmentArcAngleAt(index)
                                                                                && left.SegmentDurationAt(index) == right.SegmentDurationAt(index));
-                return first is not SticksHold firstHold || second is SticksHold secondHold && firstHold.Duration == secondHold.Duration;
+                return first is not IHasDuration firstHold || second is IHasDuration secondHold && firstHold.Duration == secondHold.Duration;
             }
 
             public int GetHashCode(SticksHitObject note)
@@ -288,7 +289,7 @@ namespace osu.Game.Rulesets.Sticks.Edit
                         hash.Add(slider.SegmentDurationAt(i));
                     }
                 }
-                else if (note is SticksHold hold)
+                else if (note is IHasDuration hold)
                     hash.Add(hold.Duration);
                 return hash.ToHashCode();
             }

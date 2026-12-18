@@ -689,6 +689,28 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 && EditorBeatmap.HitObjects.Cast<SticksSlider>().Select(slider => slider.Side).Distinct().Count() == 2);
         }
 
+        [Test]
+        public void TestClickHoldInspectorRetimesAndProtectsButtonLane()
+        {
+            SticksClickHold hold() => EditorBeatmap.HitObjects.OfType<SticksClickHold>().Single();
+            AddStep("add same-hand stick and later tap", () =>
+            {
+                addSelected(new SticksFlick { StartTime = 2600 }, new SticksClick { StartTime = 3000 });
+                addSelected(new SticksClickHold { StartTime = 2000, Duration = 500 });
+            });
+            AddUntilStep("duration and end fields", () => hasField("Duration") && valueIs("End time", 2500));
+            AddStep("hold across a flick", () => field("Duration").Text = "750");
+            AddWaitStep("draft accepted", 2);
+            AddStep("apply duration", () => commit("Duration"));
+            AddUntilStep("end adjusted", () => hold().Duration == 750 && valueIs("End time", 2750));
+            AddStep("extend across same-hand button", () => field("End time").Text = "3200");
+            AddWaitStep("draft entered", 2);
+            AddStep("commit overlap", () => commit("End time"));
+            AddUntilStep("conflict reported without changing hold", () => hasError() && hold().Duration == 750);
+            AddStep("undo duration", () => Editor.Undo());
+            AddUntilStep("length restored", () => hold().Duration == 500);
+        }
+
         private void addSelected(params SticksHitObject[] notes)
         {
             foreach (SticksHitObject note in notes)

@@ -291,7 +291,7 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
 
                 TimingAccuracy = timingEvents.Total > 0 ? timingEvents.Accuracy : fallbackHeadAccuracy;
                 AngleAccuracy = angle.Total > 0 ? angle.Accuracy : fallbackHeadAccuracy;
-                ResultCounts clicks = countResults(events.Where(hitEvent => hitEvent.HitObject is SticksClick or SticksSlice));
+                ResultCounts clicks = countResults(events.Where(hitEvent => hitEvent.HitObject is SticksClick and not SticksClickHold or SticksSlice));
                 double headWeight = timingEvents.Total + angle.Total + clicks.Total;
                 HeadAccuracy = headWeight > 0
                     ? (timingEvents.Accuracy * timingEvents.Total + angle.Accuracy * angle.Total + clicks.Accuracy * clicks.Total) / headWeight
@@ -555,7 +555,7 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
                 Miss = resultCount(score, HitResult.Miss),
             };
 
-            private static bool isTimingEvent(HitEvent hitEvent) => hitEvent.HitObject is SticksClick or SticksSlice or ISticksAccuracyComponent
+            private static bool isTimingEvent(HitEvent hitEvent) => hitEvent.HitObject is SticksClick and not SticksClickHold or SticksSlice or ISticksAccuracyComponent
             {
                 AccuracyComponent: SticksAccuracyComponent.Timing,
             };

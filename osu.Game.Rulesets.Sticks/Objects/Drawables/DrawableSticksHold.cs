@@ -1,10 +1,7 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
-using osu.Game.Audio;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Scoring;
@@ -17,7 +14,7 @@ using osuTK.Graphics;
 
 namespace osu.Game.Rulesets.Sticks.Objects.Drawables
 {
-    public partial class DrawableSticksHold : DrawableHitObject<SticksHitObject>, ISticksApproachRateAdjustable, ISticksTrackingSource
+    public partial class DrawableSticksHold : DrawableSticksHitObject, ISticksApproachRateAdjustable, ISticksTrackingSource
     {
         private readonly SticksArcMarker headMarker;
         private readonly SticksRadialTimelinePath radialPath;
@@ -48,8 +45,6 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         public override bool HandlePositionalInput => false;
 
         public override bool DisplayResult => false;
-
-        public override IEnumerable<HitSampleInfo> GetSamples() => HitObject.CreatePlayableSamples();
 
         internal bool HeadJudged => headJudged;
 
@@ -137,6 +132,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
             base.Update();
 
             refreshGeometry();
+            headMarker.NoteStyle = playfield.StickNoteStyle;
             headMarker.SetLane(HitObject.Side, colourFor(HitObject.Side));
 
             double now = Time.Current;
@@ -418,11 +414,7 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         {
             base.LoadSamples();
 
-            var slidingSamples = HitObject.CreatePlayableSlidingSamples();
-            if (slidingSamples.Count == 0)
-                slidingSamples.Add(HitObject.CreateHitSampleInfo("sliderslide"));
-
-            holdingSample.Samples = slidingSamples.Cast<ISampleInfo>().ToArray();
+            holdingSample.Samples = GetSlidingSamples();
         }
 
         public override void StopAllSamples()

@@ -34,6 +34,46 @@ namespace osu.Game.Rulesets.Sticks.Tests
             }
         }
 
+        [Test]
+        public void OnlyDoubleEncoreGeneratesClickHolds()
+        {
+            var ruleset = new SticksRuleset();
+            var mod = ruleset.GetModsFor(ModType.Conversion).OfType<SticksModDoubleEncore>().Single();
+            Assert.That(mod.Ranked, Is.False);
+            Assert.That(mod.Acronym, Is.EqualTo("DE"));
+            var source = accentedPhrase();
+            var working = new FlatWorkingBeatmap(source);
+            HitObject[] convertWith(params Mod[] mods) => working.GetPlayableBeatmap(ruleset.RulesetInfo, mods, CancellationToken.None).HitObjects.ToArray();
+            var normal = convertWith();
+            var encore = convertWith(new SticksModEncore());
+            var experimental = convertWith(mod);
+            Assert.That(normal.OfType<SticksClick>(), Is.Empty);
+            Assert.That(encore.OfType<SticksClick>(), Is.Not.Empty);
+            Assert.That(encore.OfType<SticksClickHold>(), Is.Empty);
+            Assert.That(experimental.OfType<SticksClickHold>(), Is.Not.Empty);
+            Assert.That(experimental.OfType<SticksClick>().Any(n => n is not SticksClickHold), Is.True);
+            Assert.That(experimental.OfType<SticksClick>().Select(n => n.StartTime), Is.EqualTo(encore.OfType<SticksClick>().Select(n => n.StartTime)));
+            Assert.That(experimental.OfType<SticksClickHold>().All(h => h.Duration > 0 && h.EndTime <= source.HitObjects.Last().StartTime), Is.True);
+            Assert.That(convertWith(new SticksModEncore(), mod).OfType<SticksClickHold>().Select(h => h.EndTime),
+                Is.EqualTo(experimental.OfType<SticksClickHold>().Select(h => h.EndTime)));
+            Assert.That(convertWith().OfType<SticksClick>(), Is.Empty);
+        }
+
+        [Test]
+        public void DoubleEncoreCanUseDensePhrasesWithoutExtendingAcrossBreaks()
+        {
+            var source = map(Enumerable.Range(0, 90).Select(i => (HitObject)circle(1000 + i * 100, i * 37)).ToArray());
+            source.Breaks.Add(new BreakPeriod(1575, 1590));
+            var converter = new SticksBeatmapConverter(source, new SticksRuleset());
+            new SticksModDoubleEncore().ApplyToBeatmapConverter(converter);
+            var converted = converter.Convert().HitObjects.Cast<SticksHitObject>().ToArray();
+            var holds = converted.OfType<SticksClickHold>().ToArray();
+            Assert.That(holds, Is.Not.Empty);
+            Assert.That(holds.All(h => h.Duration > 0 && h.EndTime <= source.HitObjects.Last().StartTime
+                && (h.EndTime <= 1575 || h.StartTime >= 1590)), Is.True);
+            Assert.That(holds.All(h => converted.Any(n => n is not SticksClick && n.StartTime == h.StartTime && n.Side != h.Side)), Is.True);
+        }
+
         [TestCase(SticksConversionMode.Duet)]
         [TestCase(SticksConversionMode.ParityDuet)]
         public void GameplayPipelineAddsClicksOnlyWhenEnabled(SticksConversionMode mode)
@@ -293,11 +333,106 @@ namespace osu.Game.Rulesets.Sticks.Tests
         [TestCase(2)]
         [TestCase(8)]
         [TestCase(10)]
-        public void DenseAccentsCannotBypassSpacingAtAnyDifficulty(float overallDifficulty)
+        public void DenseRunsKeepTheirDirectionalNotesAndOnlyAddRecoverableOffHandAccents(float overallDifficulty)
         {
             Beatmap<HitObject> source = map(Enumerable.Range(0, 48).Select(index => (HitObject)circle(index * 125, index * 47, true)).ToArray());
             source.Difficulty.OverallDifficulty = overallDifficulty;
-            Assert.That(convert(source).OfType<SticksClick>(), Is.Empty);
+            var converter = new SticksBeatmapConverter(source, new SticksRuleset());
+            var baseline = signature(converter.Convert().HitObjects.Cast<SticksHitObject>());
+            var notes = convert(source);
+            var clicks = notes.OfType<SticksClick>().ToArray();
+            Assert.That(signature(notes.Where(n => n is not SticksClick)), Is.EqualTo(baseline));
+            if (overallDifficulty == 2)
+            {
+                Assert.That(clicks, Is.Empty);
+                return;
+            }
+
+            Assert.That(clicks.Length, Is.InRange(2, 8));
+            Assert.That(clicks.Select(n => n.Side).Distinct().Count(), Is.EqualTo(2));
+            foreach (var click in clicks)
+            {
+                var partner = notes.Single(n => n.StartTime == click.StartTime && n != click);
+                Assert.That(partner, Is.Not.InstanceOf<SticksClick>());
+                Assert.That(partner.Side, Is.Not.EqualTo(click.Side));
+                Assert.That(click.Samples, Is.Empty, "The directional head already owns the source clap.");
+            }
+            Assert.That(clicks.Zip(clicks.Skip(1), (a, b) => b.StartTime - a.StartTime).Min(), Is.GreaterThanOrEqualTo(155));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void HardPhrasesMixRhythmsAndKeepIdenticalPressesAcrossEncoreMods(bool parity)
+        {
+            var source = map(Enumerable.Range(0, 256).Select(i => (HitObject)circle(i * 250, i * 67, i % 16 == 0)).ToArray());
+            source.Difficulty.OverallDifficulty = 9;
+            var converter = new SticksBeatmapConverter(source, new SticksRuleset())
+            {
+                ConversionMode = parity ? SticksConversionMode.ParityDuet : SticksConversionMode.Duet,
+                AddClickNotes = true,
+            };
+            var en = converter.Convert().HitObjects.OfType<SticksClick>().ToArray();
+            converter.AddClickHolds = true;
+            var notes = converter.Convert().HitObjects.Cast<SticksHitObject>().ToArray();
+            var de = notes.OfType<SticksClick>().ToArray();
+            Assert.That(de.Select(n => (n.StartTime, n.Side)), Is.EqualTo(en.Select(n => (n.StartTime, n.Side))));
+            Assert.That(en.OfType<SticksClickHold>(), Is.Empty);
+            Assert.That(de.Length, Is.InRange(14, 64));
+            Assert.That(de.OfType<SticksClickHold>(), Is.Not.Empty);
+            Assert.That(de.Select(n => n.StartTime).Distinct(), Is.SubsetOf(source.HitObjects.Select(n => n.StartTime)));
+            Assert.That(de.Zip(de.Skip(1), (a, b) => b.StartTime - a.StartTime).Distinct().Count(), Is.GreaterThan(2));
+            Assert.That(de.Zip(de.Skip(1)).Any(pair => pair.Second.StartTime - pair.First.StartTime == 250 && pair.First.Side != pair.Second.Side), Is.True);
+            Assert.That(notes.GroupBy(n => n.StartTime).Max(g => g.Count()), Is.LessThanOrEqualTo(2));
+            var doubles = de.GroupBy(n => n.StartTime).Where(g => g.Count() == 2).ToArray();
+            Assert.That(doubles, Is.Not.Empty);
+            foreach (var chord in doubles)
+            {
+                Assert.That(chord.First().Side, Is.Not.EqualTo(chord.Last().Side));
+                Assert.That(chord.First().GetEndTime(), Is.EqualTo(chord.Last().GetEndTime()));
+                Assert.That(chord.SelectMany(n => n.Samples).Count(), Is.EqualTo(1));
+            }
+            foreach (var hand in de.GroupBy(n => n.Side))
+                Assert.That(hand.Zip(hand.Skip(1), (a, b) => b.StartTime - a.GetEndTime()).Min(), Is.GreaterThanOrEqualTo(120));
+            Assert.That(signature(converter.Convert().HitObjects.Cast<SticksHitObject>()), Is.EqualTo(signature(notes)));
+            converter.DisableBeatmapHitsounds = true;
+            Assert.That(signature(converter.Convert().HitObjects.Cast<SticksHitObject>()), Is.EqualTo(signature(notes)));
+        }
+
+        [Test]
+        public void HardHoldsRespectTempoChangesRestsAndSameHandRecovery()
+        {
+            var source = map(Enumerable.Range(0, 180).Select(i => (HitObject)circle(i * 125, i * 61, i % 7 == 0)).ToArray());
+            source.Difficulty.OverallDifficulty = 9;
+            source.Breaks.Add(new BreakPeriod(3250, 5500));
+            source.ControlPointInfo.Add(850, new TimingControlPoint { BeatLength = 375 });
+            var converter = new SticksBeatmapConverter(source, new SticksRuleset()) { AddClickNotes = true, AddClickHolds = true };
+            var buttons = converter.Convert().HitObjects.OfType<SticksClick>().ToArray();
+            Assert.That(buttons.OfType<SticksClickHold>(), Is.Not.Empty);
+            Assert.That(buttons.All(b => b.GetEndTime() <= 3250 || b.StartTime >= 5500), Is.True);
+            Assert.That(buttons.All(b => b.GetEndTime() <= 850 || b.StartTime >= 850), Is.True);
+            Assert.That(buttons.OfType<SticksClickHold>().Any(hold => buttons.Any(b => b.Side != hold.Side
+                && b.StartTime > hold.StartTime && b.StartTime < hold.EndTime)), Is.True);
+            foreach (var hold in buttons.OfType<SticksClickHold>())
+            {
+                Assert.That(hold.Duration, Is.GreaterThanOrEqualTo(225));
+                Assert.That(hold.EndTime, Is.LessThanOrEqualTo(source.HitObjects.Last().StartTime));
+                Assert.That(buttons.Where(b => b.StartTime > hold.StartTime && b.Side == hold.Side)
+                    .All(b => b.StartTime - hold.EndTime >= 120), Is.True);
+            }
+        }
+
+        [Test]
+        public void SoloDoubleEncoreKeepsALaneFreeUntilEachHoldEnds()
+        {
+            var source = map(Enumerable.Range(0, 100).Select(i => (HitObject)circle(i * 500, i * 61, i % 8 == 0)).ToArray());
+            source.Difficulty.OverallDifficulty = 9;
+            var converter = new SticksBeatmapConverter(source, new SticksRuleset())
+            {
+                SoloConversion = true, AddClickNotes = true, AddClickHolds = true,
+            };
+            var notes = converter.Convert().HitObjects.Cast<SticksHitObject>().ToArray();
+            Assert.That(notes.OfType<SticksClickHold>(), Is.Not.Empty);
+            Assert.That(notes.Zip(notes.Skip(1), (a, b) => b.StartTime - a.GetEndTime()).Min(), Is.GreaterThan(0));
         }
 
         [TestCase(250)]

@@ -60,6 +60,7 @@ namespace osu.Game.Rulesets.Sticks.Edit
             new SticksFlickCompositionTool(),
             new SticksSliderCompositionTool(),
             new SticksClickCompositionTool(),
+            new SticksClickHoldCompositionTool(),
         };
 
         public override bool CursorInPlacementArea => base.CursorInPlacementArea

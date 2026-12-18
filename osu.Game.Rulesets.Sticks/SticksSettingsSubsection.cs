@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
+using osu.Framework.Localisation;
 using osu.Framework.Platform;
 using osu.Framework.Screens;
 using osu.Game.Beatmaps;
@@ -82,6 +83,42 @@ namespace osu.Game.Rulesets.Sticks
                 KeyboardStep = 0.05f,
                 LabelFormat = value => value > 0 ? $"{value * 100:0}%" : "Off",
             });
+            var style = new FormEnumDropdown<SticksClickNoteStyle>
+            {
+                Caption = "Click note style",
+                HintText = "Applies to gameplay and the editor. A custom sticks-click image replaces the press marker.",
+                Current = config.GetBindable<SticksClickNoteStyle>(SticksRulesetSetting.ClickNoteStyle),
+            };
+            var display = new FormEnumDropdown<SticksClickHoldDisplay>
+            {
+                Caption = "Click hold display",
+                HintText = "Saved for each click style. With Body only, keep holding until the band or trails disappear.",
+            };
+            style.Current.BindValueChanged(change =>
+                display.Current = config.GetBindable<SticksClickHoldDisplay>(SticksRulesetConfigManager.HoldDisplaySetting(change.NewValue)), true);
+            var clickColours = new FormEnumDropdown<SticksClickColourMode>
+            {
+                Caption = "Click and hold colours",
+                HintText = "Lighter mixes 10% white into the active stick colours. Custom uses your three click colours, even with a skin.",
+                Current = config.GetBindable<SticksClickColourMode>(SticksRulesetSetting.ClickColourMode),
+            };
+            var leftClick = new SettingsColour
+            {
+                LabelText = "Left click colour",
+                Current = config.GetBindable<Colour4>(SticksRulesetSetting.LeftClickColour),
+            };
+            var rightClick = new SettingsColour
+            {
+                LabelText = "Right click colour",
+                Current = config.GetBindable<Colour4>(SticksRulesetSetting.RightClickColour),
+            };
+            var bothClick = new SettingsColour
+            {
+                LabelText = "Both clicks colour",
+                Current = config.GetBindable<Colour4>(SticksRulesetSetting.BothClickColour),
+            };
+            clickColours.Current.BindValueChanged(change =>
+                leftClick.Alpha = rightClick.Alpha = bothClick.Alpha = change.NewValue == SticksClickColourMode.Custom ? 1 : 0, true);
             Children = new Drawable[]
             {
                 new SticksProfileSettingsButton(leftStickColour, rightStickColour)
@@ -93,134 +130,173 @@ namespace osu.Game.Rulesets.Sticks
                     Action = () => screenRunner?.PerformFromScreen(screen => screen.Push(new SticksProfileScreen()),
                         new[] { typeof(SongSelect), typeof(MainMenu) }),
                 },
-                new SettingsItemV2(new FormSliderBar<float>
-                {
-                    Caption = "Approach rate",
-                    Current = config.GetBindable<float>(SticksRulesetSetting.ApproachRate),
-                    KeyboardStep = 0.5f,
-                    LabelFormat = value => $"AR {value:0.0} ({SticksHitObject.ApproachDurationFor(value):0} ms)",
-                }),
-                new SettingsItemV2(new FormSliderBar<float>
-                {
-                    Caption = "Flick activation",
-                    HintText = "Cannot be changed during a play.",
-                    Current = flickActivationThreshold,
-                    KeyboardStep = 0.01f,
-                    LabelFormat = value =>
-                        $"{value * 100:0}% (recharge at {SticksStickResponse.ToRaw(SticksInputTracker.RechargeThresholdFor(value)) * 100:0}%)",
-                }),
-                new SettingsItemV2(new FormSliderBar<float>
-                {
-                    Caption = "Playfield dim",
-                    HintText = "Darken the area inside the hit circle behind the notes.",
-                    Current = config.GetBindable<float>(SticksRulesetSetting.PlayfieldDim),
-                    KeyboardStep = 0.01f,
-                    DisplayAsPercentage = true,
-                }),
-                new SettingsItemV2(new FormSliderBar<float>
-                {
-                    Caption = "3D perspective",
-                    HintText = "Show the playfield as a tunnel during gameplay: notes start small in the distance and rush toward the ring. "
-                               + "Timing is unchanged. The editor stays flat.",
-                    Current = config.GetBindable<float>(SticksRulesetSetting.Perspective),
-                    KeyboardStep = 0.05f,
-                    LabelFormat = value => value > 0 ? $"{value * 100:0}%" : "Off",
-                }),
-                cursorHideRadius,
-                new SettingsItemV2(new FormCheckBox
-                {
-                    Caption = "Show cursor trails",
-                    HintText = "Show a short continuous trail behind both stick cursors.",
-                    Current = config.GetBindable<bool>(SticksRulesetSetting.ShowCursorTrails),
-                }),
-                new SettingsItemV2(new FormCheckBox
-                {
-                    Caption = "Disable beatmap hitsounds",
-                    HintText = "For converted osu! beatmaps, ignore mapped hitsounds and use the default normal hit sound at full volume.",
-                    Current = config.GetBindable<bool>(SticksRulesetSetting.DisableBeatmapHitsounds),
-                }),
-                new SettingsItemV2(new FormCheckBox
-                {
-                    Caption = "Save Sticks replays",
-                    HintText = "Keep controller input for completed plays and failed plays you explicitly save. Scores are still saved when this is disabled.",
-                    Current = config.GetBindable<bool>(SticksRulesetSetting.SaveReplays),
-                }),
-                new SettingsItemV2(new FormCheckBox
-                {
-                    Caption = "Use skin colours",
-                    HintText = "Use Sticks colours from the selected skin when available. Turn off to always use your colours below.",
-                    Current = config.GetBindable<bool>(SticksRulesetSetting.UseSkinColours),
-                }),
-                new SettingsColour
-                {
-                    LabelText = "Left stick color",
-                    TooltipText = "Color used by the left stick, its notes, and its duration paths.",
-                    Current = config.GetBindable<Colour4>(SticksRulesetSetting.LeftStickColour),
-                },
-                new SettingsColour
-                {
-                    LabelText = "Right stick color",
-                    TooltipText = "Color used by the right stick, its notes, and its duration paths.",
-                    Current = config.GetBindable<Colour4>(SticksRulesetSetting.RightStickColour),
-                },
-                new SettingsColour
-                {
-                    LabelText = "Overlap color",
-                    TooltipText = "Color used where simultaneous left and right objects overlap.",
-                    Current = config.GetBindable<Colour4>(SticksRulesetSetting.OverlapColour),
-                },
-                contactEffects,
-                hitEffects,
-                new SettingsItemV2(new FormCheckBox
-                {
-                    Caption = "Slider heads follow path",
-                    HintText = "Keep slider heads on the hit ring, following the required stick angle until the tail.",
-                    Current = config.GetBindable<bool>(SticksRulesetSetting.SliderHeadFollowsPath),
-                }),
-                new SettingsButtonV2
-                {
-                    Text = "Test controller stick speed",
-                    TooltipText = "Measure physical return-to-neutral speed and average press-to-edge speed for each stick.",
-                    Keywords = new[] { "controller", "gamepad", "stick", "speed", "return", "neutral", "test" },
-                    BackgroundColour = Colour4.FromHex("EEAA00"),
-                    Action = () => openControllerTest(flickActivationThreshold.Value, leftStickColour.Value, rightStickColour.Value),
-                },
-                new SettingsButtonV2
-                {
-                    Text = "Create blank Sticks difficulty",
-                    TooltipText = "Copy the selected osu!standard song's timing and resources, clear its objects, and open the Sticks editor.",
-                    Keywords = new[] { "editor", "map", "compose", "blank", "timing" },
-                    Action = () => openEditor(retainConvertedObjects: false),
-                },
-                new SettingsButtonV2
-                {
-                    Text = "Create editable converted Sticks difficulty",
-                    TooltipText = "Convert the selected osu!standard objects, save them as editable Sticks objects, and open the Sticks editor.",
-                    Keywords = new[] { "editor", "map", "compose", "convert" },
-                    Action = () => openEditor(retainConvertedObjects: true),
-                },
-                new SettingsButtonV2
-                {
-                    Text = "Create converted Sticks difficulties for the selected set",
-                    TooltipText = "Convert every osu!standard difficulty of the selected song, and save each as an editable Sticks difficulty named after it.",
-                    Keywords = new[] { "editor", "map", "compose", "convert", "set", "all" },
-                    Action = convertSelectedSet,
-                },
-                new SettingsButtonV2
-                {
-                    Text = "Import selected difficulty as osu!sticks map",
-                    TooltipText = "Use the selected difficulty's authored Sticks notes and switch it to osu!sticks. Its authored Sticks data must still be intact.",
-                    Keywords = new[] { "import", "editor", "map", "restore", "recover", "external" },
-                    Action = restoreAuthoredDifficulty,
-                },
-                new SettingsButtonV2
-                {
-                    Text = "Export selected Sticks difficulty (.osz)",
-                    TooltipText = "Package the selected authored Sticks difficulty with its song and resources for another Sticks player.",
-                    Keywords = new[] { "export", "share", "map", "beatmap", "osz" },
-                    Action = exportSelectedDifficulty,
-                },
+                new SettingsGroup("Gameplay",
+                    new SettingsItemV2(new FormSliderBar<float>
+                    {
+                        Caption = "Approach rate",
+                        Current = config.GetBindable<float>(SticksRulesetSetting.ApproachRate),
+                        KeyboardStep = 0.5f,
+                        LabelFormat = value => $"AR {value:0.0} ({SticksHitObject.ApproachDurationFor(value):0} ms)",
+                    }),
+                    new SettingsItemV2(new FormSliderBar<float>
+                    {
+                        Caption = "Flick activation",
+                        HintText = "Cannot be changed during a play.",
+                        Current = flickActivationThreshold,
+                        KeyboardStep = 0.01f,
+                        LabelFormat = value =>
+                            $"{value * 100:0}% (recharge at {SticksStickResponse.ToRaw(SticksInputTracker.RechargeThresholdFor(value)) * 100:0}%)",
+                    }),
+                    new SettingsItemV2(new SticksClickButtonSettings(config)),
+                    new SettingsItemV2(new FormCheckBox
+                    {
+                        Caption = "Save Sticks replays",
+                        HintText = "Keep controller input for completed plays and failed plays you explicitly save. Scores are still saved when this is disabled.",
+                        Current = config.GetBindable<bool>(SticksRulesetSetting.SaveReplays),
+                    }),
+                    new SettingsButtonV2
+                    {
+                        Text = "Test controller stick speed",
+                        TooltipText = "Measure physical return-to-neutral speed and average press-to-edge speed for each stick.",
+                        Keywords = new[] { "controller", "gamepad", "stick", "speed", "return", "neutral", "test" },
+                        BackgroundColour = Colour4.FromHex("EEAA00"),
+                        Action = () => openControllerTest(flickActivationThreshold.Value, leftStickColour.Value, rightStickColour.Value),
+                    }),
+                new SettingsGroup("Skin & visuals",
+                    new SticksClickPreview(config),
+                    new SettingsItemV2(new FormEnumDropdown<SticksNoteStyle>
+                    {
+                        Caption = "Stick note style",
+                        HintText = "Add a dark outline behind flicks and slider or hold heads.",
+                        Current = config.GetBindable<SticksNoteStyle>(SticksRulesetSetting.StickNoteStyle),
+                    }),
+                    new SettingsItemV2(style),
+                    new SettingsItemV2(display) { Keywords = new[] { "tail", "dotted", "release", "body" } },
+                    new SettingsItemV2(clickColours) { Keywords = new[] { "color", "tint", "lighter", "custom" } },
+                    leftClick, rightClick, bothClick,
+                    new SettingsItemV2(new FormCheckBox
+                    {
+                        Caption = "Clear space around stick notes",
+                        HintText = "Fade click artwork only where a stick note crosses it. The left preview shows a flick over a hold.",
+                        Current = config.GetBindable<bool>(SticksRulesetSetting.ClearClickOverlaps),
+                    }),
+                    new SettingsItemV2(new FormCheckBox
+                    {
+                        Caption = "Use skin colours",
+                        HintText = "Use Sticks colours from the selected skin when available. Turn off to always use your colours below.",
+                        Current = config.GetBindable<bool>(SticksRulesetSetting.UseSkinColours),
+                    }),
+                    new SettingsColour
+                    {
+                        LabelText = "Left stick color",
+                        TooltipText = "Color used by the left stick, its notes, and its duration paths.",
+                        Current = config.GetBindable<Colour4>(SticksRulesetSetting.LeftStickColour),
+                    },
+                    new SettingsColour
+                    {
+                        LabelText = "Right stick color",
+                        TooltipText = "Color used by the right stick, its notes, and its duration paths.",
+                        Current = config.GetBindable<Colour4>(SticksRulesetSetting.RightStickColour),
+                    },
+                    new SettingsColour
+                    {
+                        LabelText = "Overlap color",
+                        TooltipText = "Color used where simultaneous left and right objects overlap.",
+                        Current = config.GetBindable<Colour4>(SticksRulesetSetting.OverlapColour),
+                    },
+                    new SettingsItemV2(new FormSliderBar<float>
+                    {
+                        Caption = "Playfield dim",
+                        HintText = "Darken the area inside the hit circle behind the notes.",
+                        Current = config.GetBindable<float>(SticksRulesetSetting.PlayfieldDim),
+                        KeyboardStep = 0.01f,
+                        DisplayAsPercentage = true,
+                    }),
+                    new SettingsItemV2(new FormSliderBar<float>
+                    {
+                        Caption = "3D perspective",
+                        HintText = "Give the playfield depth as notes grow and rush toward the ring. "
+                                   + "Timing is unchanged. The editor stays flat.",
+                        Current = config.GetBindable<float>(SticksRulesetSetting.Perspective),
+                        KeyboardStep = 0.05f,
+                        LabelFormat = value => value > 0 ? $"{value * 100:0}%" : "Off",
+                    }),
+                    cursorHideRadius,
+                    new SettingsItemV2(new FormCheckBox
+                    {
+                        Caption = "Show cursor trails",
+                        HintText = "Show a short continuous trail behind both stick cursors.",
+                        Current = config.GetBindable<bool>(SticksRulesetSetting.ShowCursorTrails),
+                    }),
+                    contactEffects,
+                    hitEffects,
+                    new SettingsItemV2(new FormCheckBox
+                    {
+                        Caption = "Slider heads follow path",
+                        HintText = "Keep slider heads on the hit ring, following the required stick angle until the tail.",
+                        Current = config.GetBindable<bool>(SticksRulesetSetting.SliderHeadFollowsPath),
+                    })),
+                new SettingsGroup("Hitsounds",
+                    new SettingsItemV2(new FormEnumDropdown<SticksBeatmapScope>
+                    {
+                        Caption = "Ignore beatmap hitsounds",
+                        HintText = "Use default sounds on converted osu! maps, native Sticks maps, or both. Volume is controlled separately.",
+                        Current = config.GetBindable<SticksBeatmapScope>(SticksRulesetSetting.IgnoreBeatmapHitsounds),
+                    }),
+                    new SettingsItemV2(new FormEnumDropdown<SticksBeatmapScope>
+                    {
+                        Caption = "Ignore beatmap hitsound volume",
+                        HintText = "Play hitsounds at 100% sample volume on the selected maps. Your osu! volume settings still apply.",
+                        Current = config.GetBindable<SticksBeatmapScope>(SticksRulesetSetting.IgnoreBeatmapHitsoundVolume),
+                    })),
+                new SettingsGroup("Editor",
+                    new SettingsButtonV2
+                    {
+                        Text = "Create blank Sticks difficulty",
+                        TooltipText = "Copy the selected osu!standard song's timing and resources, clear its objects, and open the Sticks editor.",
+                        Keywords = new[] { "editor", "map", "compose", "blank", "timing" },
+                        Action = () => openEditor(retainConvertedObjects: false),
+                    },
+                    new SettingsButtonV2
+                    {
+                        Text = "Create editable converted Sticks difficulty",
+                        TooltipText = "Convert the selected osu!standard objects, save them as editable Sticks objects, and open the Sticks editor.",
+                        Keywords = new[] { "editor", "map", "compose", "convert" },
+                        Action = () => openEditor(retainConvertedObjects: true),
+                    },
+                    new SettingsButtonV2
+                    {
+                        Text = "Create converted Sticks difficulties for the selected set",
+                        TooltipText = "Convert every osu!standard difficulty of the selected song, and save each as an editable Sticks difficulty named after it.",
+                        Keywords = new[] { "editor", "map", "compose", "convert", "set", "all" },
+                        Action = convertSelectedSet,
+                    },
+                    new SettingsButtonV2
+                    {
+                        Text = "Import selected difficulty as osu!sticks map",
+                        TooltipText = "Use the selected difficulty's authored Sticks notes and switch it to osu!sticks. Its authored Sticks data must still be intact.",
+                        Keywords = new[] { "import", "editor", "map", "restore", "recover", "external" },
+                        Action = restoreAuthoredDifficulty,
+                    },
+                    new SettingsButtonV2
+                    {
+                        Text = "Export selected Sticks difficulty (.osz)",
+                        TooltipText = "Package the selected authored Sticks difficulty with its song and resources for another Sticks player.",
+                        Keywords = new[] { "export", "share", "map", "beatmap", "osz" },
+                        Action = exportSelectedDifficulty,
+                    }),
             };
+        }
+
+        private partial class SettingsGroup : SettingsSubsection
+        {
+            protected override LocalisableString Header { get; }
+
+            public SettingsGroup(string name, params Drawable[] controls)
+            {
+                Header = name;
+                Children = controls;
+            }
         }
 
         private void openControllerTest(float activationThreshold, Colour4 leftColour, Colour4 rightColour)

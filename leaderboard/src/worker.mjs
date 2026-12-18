@@ -32,10 +32,10 @@ async function requestPublicToken(env, background = false) {
   return token;
 }
 
-async function publicToken(env) {
+async function publicToken(env, background = false) {
   return cachedLookup(env, "public-token", async () =>
     (await stmt(env, "SELECT token FROM service_tokens WHERE key='osu' AND expires>?", now() + 60).first())?.token,
-  async () => (await requestPublicToken(env)).access_token);
+  async () => (await requestPublicToken(env, background)).access_token);
 }
 
 // osu! tokens last a day. The scheduled job replaces one with half a day left, so a player's map check rarely
@@ -70,7 +70,7 @@ async function renewPublicToken(env) {
   }
 }
 
-async function getMap(env, id, expectedMd5 = null) {
+async function getMap(env, id, expectedMd5 = null, background = false) {
   return cachedLookup(env, `map:${id}`, async () => {
     const cached = await stmt(env, "SELECT * FROM maps WHERE id=?", id).first();
     if (!cached) return null;
@@ -82,8 +82,8 @@ async function getMap(env, id, expectedMd5 = null) {
       return cached;
     return null;
   }, async () => {
-    const token = await publicToken(env);
-    const map = await osuRequest(env, `/api/v2/beatmaps/${id}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+    const token = await publicToken(env, background);
+    const map = await osuRequest(env, `/api/v2/beatmaps/${id}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }, { background });
     if (map.id !== id || !/^[a-f0-9]{32}$/.test(map.checksum) || !integer(map.beatmapset_id, 1, 2147483647)) fail(503, "Invalid map metadata");
     const result = { id, set_id: map.beatmapset_id, md5: unhex(map.checksum), mode: map.mode_int, ranked: map.ranked, checked_at: now() };
     const text = value => typeof value === "string" ? value.slice(0, 256) : "";
@@ -102,25 +102,88 @@ async function getMap(env, id, expectedMd5 = null) {
   });
 }
 
-async function submit(request, env, rule) {
-  const userId = await authenticate(request, env);
-  await limit(env, `submit:${userId}`, 220, 3600);
-  const score = validateScore(await body(request), userId, rule);
-  const map = await getMap(env, score.beatmapId, score.sourceMd5);
+async function saveScore(env, rule, score, map) {
   const approved = await stmt(env, "SELECT set_id FROM whitelisted_sets WHERE ruleset=? AND set_id=?", rule.id, score.beatmapSetId).first();
-  if (!eligible(score, map, !!approved)) return json({ ruleset: rule.id, accepted: false });
+  if (!eligible(score, map, !!approved)) return false;
   // Atomic upsert + aggregate avoids lost updates when two devices submit concurrently.
   await env.DB.batch([
     stmt(env, upsertScoreSql, ...scoreValues(score, rule.id)),
-    stmt(env, updateTotalSql, userId, score.generation, rule.id),
+    stmt(env, updateTotalSql, score.userId, score.generation, rule.id),
   ]);
   // Scores still succeed if storage cleanup is temporarily unavailable. The score
   // triggers leave a durable queue entry, and replay reads always recheck eligibility.
   if (env.REPLAYS) {
-    try { await prunePlayer(env, rule, userId); await deleteGarbage(env); }
+    try { await prunePlayer(env, rule, score.userId); await deleteGarbage(env); }
     catch { /* Scheduled maintenance retries. Never roll back a saved PB for R2. */ }
   }
-  return json({ ruleset: rule.id, accepted: true });
+  return true;
+}
+
+// A map nobody has shared before has to be checked with osu!. When osu! doesn't answer, the score waits here and the
+// scheduled job finishes the check. Failing the request instead would end the player's whole sync at that score.
+const pending_per_player = 100; // The game offers its top 100.
+const pending_lifetime = 30 * 86400;
+// Each check may be one osu! request, spaced 1.5 seconds apart. Keep runs short so sign-ins are not held up.
+const pending_checks_per_run = 10;
+
+async function holdScore(env, rule, score) {
+  await stmt(env, `INSERT INTO pending_scores(ruleset,user_id,map_id,score_id,md5,pp,summary,received_at)
+    SELECT ?1,?2,?3,?4,?5,?6,?7,?8
+    WHERE (SELECT COUNT(*) FROM pending_scores WHERE ruleset=?1 AND user_id=?2)<?9
+      OR EXISTS(SELECT 1 FROM pending_scores WHERE ruleset=?1 AND user_id=?2 AND map_id=?3)
+    ON CONFLICT(ruleset,user_id,map_id) DO UPDATE SET score_id=excluded.score_id,md5=excluded.md5,
+      pp=excluded.pp,summary=excluded.summary,received_at=excluded.received_at
+    WHERE excluded.md5!=pending_scores.md5 OR excluded.pp>pending_scores.pp`,
+    rule.id, score.userId, score.beatmapId, score.scoreId, score.sourceMd5, score.pp, JSON.stringify(score), now(), pending_per_player).run();
+  return !!await stmt(env, "SELECT map_id FROM pending_scores WHERE ruleset=? AND user_id=? AND map_id=?",
+    rule.id, score.userId, score.beatmapId).first();
+}
+
+async function checkPendingScores(env) {
+  await stmt(env, "DELETE FROM pending_scores WHERE received_at<?", now() - pending_lifetime).run();
+  // Least recently tried first, so a map osu! never answers for cannot hold up the others.
+  const rows = (await stmt(env, "SELECT * FROM pending_scores ORDER BY attempted_at,received_at LIMIT ?", pending_checks_per_run).all()).results;
+  let saved = 0, dropped = 0;
+  for (const row of rows) {
+    const key = [row.ruleset, row.user_id, row.map_id, row.score_id];
+    await stmt(env, "UPDATE pending_scores SET attempted_at=? WHERE ruleset=? AND user_id=? AND map_id=? AND score_id=?", Date.now(), ...key).run();
+    let accepted = false;
+    try {
+      // The rules may have changed while the score waited.
+      const rule = resolveRuleset(env, row.ruleset);
+      const score = validateScore(JSON.parse(row.summary), row.user_id, rule);
+      await requireNotBanned(env, row.user_id);
+      accepted = await saveScore(env, rule, score, await getMap(env, row.map_id, score.sourceMd5, true));
+    } catch (e) {
+      if (!(e instanceof HttpError)) throw e;
+      if (e.status === 503) break; // osu! still isn't answering. The next run tries again.
+      if (e.status === 429) continue; // This map was tried a moment ago, or a player's request is in the way.
+      // Anything else can never be accepted: a removed map, a banned player, an outdated pp version.
+    }
+    // Matching the score ID keeps a better play that arrived during the check.
+    await stmt(env, "DELETE FROM pending_scores WHERE ruleset=? AND user_id=? AND map_id=? AND score_id=?", ...key).run();
+    if (accepted) saved++; else dropped++;
+  }
+  if (saved || dropped) console.log("pending_scores_checked", { saved, dropped });
+}
+
+async function submit(request, env, rule) {
+  const userId = await authenticate(request, env);
+  const score = validateScore(await body(request), userId, rule);
+  const waiting = { ruleset: rule.id, accepted: false, pending: true };
+  // The game offers a waiting score again on every sync. The scheduled job already has it, so that asks osu!
+  // nothing and does not use up the player's hourly submissions.
+  if (await stmt(env, "SELECT map_id FROM pending_scores WHERE ruleset=? AND user_id=? AND map_id=? AND score_id=?",
+    rule.id, userId, score.beatmapId, score.scoreId).first()) return json(waiting);
+  await limit(env, `submit:${userId}`, 220, 3600);
+  let map;
+  try { map = await getMap(env, score.beatmapId, score.sourceMd5); }
+  catch (e) {
+    const unanswered = e instanceof HttpError && (e.status === 503 || e.status === 429);
+    if (!unanswered || !await holdScore(env, rule, score)) throw e;
+    return json(waiting);
+  }
+  return json({ ruleset: rule.id, accepted: await saveScore(env, rule, score, map) });
 }
 
 async function startLogin(request, env) {
@@ -303,8 +366,9 @@ export default {
       stmt(env, "DELETE FROM limits WHERE expires<?", now()),
       stmt(env, "DELETE FROM osu_lookup_locks WHERE retry_at<?", Date.now()),
     ]);
-    // Renewal is a convenience: whatever goes wrong with it must not stop replay maintenance.
+    // Whatever goes wrong with osu! or the waiting scores must not stop replay maintenance.
     try { await renewPublicToken(env); } catch { console.warn("osu_token_renewal_error"); }
+    try { await checkPendingScores(env); } catch { console.warn("pending_scores_error"); }
     await maintainReplays(env);
   },
 };

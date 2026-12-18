@@ -109,7 +109,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
             });
         }
 
-        private void addAuthorAndSaveSteps(bool seedPositiveOnlineBeatmapId = false)
+        private void addAuthorAndSaveSteps(bool seedPositiveOnlineBeatmapId = false, bool includeClicks = false)
         {
             AddStep("author objects in editor", () =>
             {
@@ -117,6 +117,13 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 var editor = new EditorBeatmap(playable, beatmapInfo: authored.BeatmapInfo);
                 foreach (SticksHitObject hitObject in createAuthoredObjects())
                     editor.Add(hitObject);
+
+                if (includeClicks)
+                {
+                    editor.Add(new SticksClick { StartTime = 4000, Side = StickSide.Right });
+                    editor.Add(new SticksClickHold { StartTime = 4500, Duration = 975.125, Side = StickSide.Left,
+                        Samples = new[] { new HitSampleInfo(HitSampleInfo.HIT_CLAP, volume: 53) } });
+                }
 
                 if (seedPositiveOnlineBeatmapId)
                     editor.BeatmapInfo.OnlineID = 97531;
@@ -134,6 +141,29 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 osu.Game.Beatmaps.Formats.Decoder.RegisterDependencies(originalRulesets);
                 persistenceRulesets?.Dispose();
                 persistenceRulesets = null;
+            });
+        }
+
+        [Test]
+        public void TestEditorSavesMixedTapAndClickHoldWithOlderNotes()
+        {
+            addRulesetSetupSteps();
+            addAuthoredDifficultySetupSteps();
+            addAuthorAndSaveSteps(includeClicks: true);
+            AddStep("reload through lazer and convert with Double Encore", () =>
+            {
+                var persisted = beatmaps.QueryBeatmap(info => info.ID == authored.BeatmapInfo.ID).AsNonNull();
+                var fresh = beatmaps.GetWorkingBeatmap(persisted, refetch: true);
+                reopened = fresh.GetPlayableBeatmap(new SticksRuleset().RulesetInfo, new Mod[] { new Mods.SticksModDoubleEncore() });
+                Assert.That(reopened.HitObjects.Count, Is.EqualTo(5));
+                Assert.That(reopened.HitObjects[1], Is.TypeOf<SticksSlider>());
+                Assert.That(reopened.HitObjects[3], Is.TypeOf<SticksClick>());
+                Assert.That(reopened.HitObjects[4], Is.TypeOf<SticksClickHold>());
+                var hold = (SticksClickHold)reopened.HitObjects[4];
+                Assert.That(hold.Side, Is.EqualTo(StickSide.Left));
+                Assert.That(hold.EndTime, Is.EqualTo(5475.125));
+                Assert.That(hold.NestedHitObjects.OfType<SticksHoldTail>().Single().StartTime, Is.EqualTo(hold.EndTime));
+                Assert.That(hold.CreatePlayableSamples().Any(s => s.Name == HitSampleInfo.HIT_CLAP && s.Volume == 53), Is.True);
             });
         }
 

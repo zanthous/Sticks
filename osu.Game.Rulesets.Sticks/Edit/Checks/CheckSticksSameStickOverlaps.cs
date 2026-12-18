@@ -46,6 +46,7 @@ namespace osu.Game.Rulesets.Sticks.Edit.Checks
         {
             SticksSlider slider => slider.EndTime,
             SticksHold hold => hold.EndTime,
+            SticksClickHold click => click.EndTime,
             _ => hitObject.StartTime,
         };
 

@@ -46,6 +46,19 @@ namespace osu.Game.Rulesets.Sticks.Edit
         public override HitObjectPlacementBlueprint CreatePlacementBlueprint() => new SticksClickPlacementBlueprint();
     }
 
+    public class SticksClickHoldCompositionTool : CompositionTool<SticksAction>
+    {
+        public SticksClickHoldCompositionTool() : base("Click hold")
+        {
+            Action = SticksAction.EditorClickHoldTool;
+            TooltipText = "Click outside the ring for left, inside for right, or farther out for both. Scroll to the end time and click again to finish.";
+        }
+
+        public override Drawable CreateIcon() => new SpriteIcon { Icon = OsuIcon.EditorSlider };
+
+        public override HitObjectPlacementBlueprint CreatePlacementBlueprint() => new SticksClickHoldPlacementBlueprint();
+    }
+
     public class SticksSliderCompositionTool : CompositionTool<SticksAction>
     {
         public SticksSliderCompositionTool()

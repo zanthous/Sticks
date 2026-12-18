@@ -5,6 +5,7 @@ using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Lines;
 using osu.Framework.Graphics.UserInterface;
 using osu.Framework.Utils;
+using osu.Game.Rulesets.Sticks.Configuration;
 using osu.Game.Rulesets.Sticks.Skinning;
 using osu.Game.Rulesets.Sticks.UI;
 using osuTK;
@@ -27,6 +28,8 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
         private readonly SmoothPath trailingCap;
         private readonly SmoothPath centerTick;
         private readonly SticksSkinnedSprite skinCentre;
+        private SticksNoteOutline outline;
+        internal SticksNoteStyle NoteStyle { get; set; }
         private readonly bool reversalStyle;
         private float span;
         private float radialOffset;
@@ -135,11 +138,20 @@ namespace osu.Game.Rulesets.Sticks.Objects.Drawables
             base.Update();
 
             float nextOffset = (float)Interpolation.DampContinuously(radialOffset, targetRadialOffset, 45, Math.Abs(Time.Elapsed));
-            if (Math.Abs(nextOffset - radialOffset) < 0.001f)
-                return;
+            if (Math.Abs(nextOffset - radialOffset) >= 0.001f)
+            {
+                radialOffset = nextOffset;
+                updateGeometry();
+            }
 
-            radialOffset = nextOffset;
-            updateGeometry();
+            if (NoteStyle == SticksNoteStyle.DarkOutline && !reversalStyle && !skinCentreOnly)
+            {
+                if (outline == null)
+                    AddInternal(outline = new SticksNoteOutline());
+                outline.SetGeometry(SticksPlayfield.RadiusFor(side) + radialOffset, span, !skinCentre.UsesSkinTexture);
+            }
+            else
+                outline?.Hide();
         }
 
         public void SetLaneAndDirection(StickSide newSide, int newDirection, Color4 colour)

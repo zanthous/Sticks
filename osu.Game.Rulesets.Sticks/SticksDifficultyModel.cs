@@ -295,6 +295,10 @@ namespace osu.Game.Rulesets.Sticks
                     {
                         activeTracking.Add(new ActiveTrackingObject(hold, hold.EndTime, 0));
                     }
+                    else if (current is SticksClickHold click)
+                    {
+                        activeTracking.Add(new ActiveTrackingObject(click, click.EndTime, 0));
+                    }
                 }
 
                 readingHistory.Add(new PatternGroup(
@@ -868,7 +872,7 @@ namespace osu.Game.Rulesets.Sticks
             {
                 foreach (ActiveTrackingObject active in activeTracking)
                 {
-                    if (active.Object.Side == current.Side && current is not SticksClick)
+                    if (active.Object.Side == current.Side && (active.Object is SticksClick) == (current is SticksClick))
                     {
                         impulse += 2.5;
                         continue;
@@ -905,17 +909,19 @@ namespace osu.Game.Rulesets.Sticks
         // Replacing the old hold representation must not add movement or pattern-switch
         // difficulty to the same stationary gesture.
         private static bool isStationarySustain(SticksHitObject hitObject) =>
-            hitObject is SticksHold or SticksSlider { IsStationary: true };
+            hitObject is SticksHold or SticksClickHold or SticksSlider { IsStationary: true };
 
         private static double endTimeOf(SticksHitObject hitObject) => hitObject switch
         {
             SticksSlider slider => slider.EndTime,
             SticksHold hold => hold.EndTime,
+            SticksClickHold click => click.EndTime,
             _ => hitObject.StartTime,
         };
 
         private static ObjectKind kindOf(SticksHitObject hitObject) => hitObject switch
         {
+            SticksClickHold => ObjectKind.ClickHold,
             SticksClick => ObjectKind.Click,
             SticksSlider { IsStationary: true } => ObjectKind.Hold,
             SticksSlider => ObjectKind.Slider,
@@ -929,6 +935,7 @@ namespace osu.Game.Rulesets.Sticks
             Click,
             Slider,
             Hold,
+            ClickHold,
         }
 
         private readonly record struct ReadingContext(double PreviousGroupDistance, double ObjectTypeBonus, double ChordBonus,

@@ -123,11 +123,7 @@ namespace osu.Game.Rulesets.Sticks.Tests
                 beatmaps.Delete();
 
                 // As the game sets it up: every save has osu! rate every difficulty of the saved set again.
-#if STICKS_RULESET_API_2026_1211
-                updater ??= new CountingUpdater(new BeatmapUpdater(beatmaps, new BeatmapDifficultyCache(), API, new LocalCachedBeatmapMetadataSource(LocalStorage)));
-#else
-                updater ??= new CountingUpdater(new BeatmapUpdater(beatmaps, new BeatmapDifficultyCache(), API, LocalStorage));
-#endif
+                updater ??= new CountingUpdater(createBeatmapUpdater(beatmaps));
                 beatmaps.ProcessBeatmap = (processed, scope) => updater.Process(processed, scope);
             });
 
@@ -309,6 +305,24 @@ namespace osu.Game.Rulesets.Sticks.Tests
         }
 
         /// <summary>osu!'s own updater, noting each set it is asked to rate and how many difficulties the set had.</summary>
+        /// <summary>
+        /// osu! 2026.1211.0 Tachyon and every later release construct a <see cref="BeatmapUpdater"/> from a
+        /// <see cref="LocalCachedBeatmapMetadataSource"/>; the pinned osu! NuGet package (2026.1204.0) still takes a
+        /// <see cref="Storage"/>. Pick whichever constructor the referenced osu! has. Once the pinned package has the
+        /// new constructor, replace this with a direct call.
+        /// </summary>
+        private BeatmapUpdater createBeatmapUpdater(BeatmapManager beatmaps)
+        {
+            var constructor = typeof(BeatmapUpdater).GetConstructors().Single(c => c.GetParameters().Length == 4);
+            Type metadataParameter = constructor.GetParameters()[3].ParameterType;
+
+            object metadata = metadataParameter.IsAssignableFrom(typeof(LocalCachedBeatmapMetadataSource))
+                ? new LocalCachedBeatmapMetadataSource(LocalStorage)
+                : LocalStorage;
+
+            return (BeatmapUpdater)constructor.Invoke(new[] { beatmaps, new BeatmapDifficultyCache(), API, metadata });
+        }
+
         private sealed class CountingUpdater : IBeatmapUpdater
         {
             public readonly System.Collections.Generic.List<(Guid Set, int Difficulties)> Passes = new System.Collections.Generic.List<(Guid, int)>();

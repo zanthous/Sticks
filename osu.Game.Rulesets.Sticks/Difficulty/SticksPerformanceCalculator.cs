@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Difficulty.Utils;
-#if STICKS_RULESET_API_2026_1204
 using osu.Game.Online.API.Requests.Responses;
 using osu.Game.Rulesets.Mods;
-#endif
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Sticks.Objects;
 using osu.Game.Rulesets.Sticks.Profiles;
@@ -29,7 +27,6 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
         {
         }
 
-#if STICKS_RULESET_API_2026_1204
         protected override PerformanceAttributes CreatePerformanceAttributes(IScoreInfo score, Mod[] mods, DifficultyAttributes attributes)
         {
             // Sticks performance reads per-object hit events and statistics, which only ScoreInfo carries.
@@ -43,13 +40,6 @@ namespace osu.Game.Rulesets.Sticks.Difficulty
             var sticksAttributes = (SticksDifficultyAttributes)attributes;
             return createPerformanceAttributes(new ScoreResults(scoreInfo, sticksAttributes), sticksAttributes);
         }
-#else
-        protected override PerformanceAttributes CreatePerformanceAttributes(ScoreInfo score, DifficultyAttributes attributes)
-        {
-            var sticksAttributes = (SticksDifficultyAttributes)attributes;
-            return createPerformanceAttributes(new ScoreResults(score, sticksAttributes), sticksAttributes);
-        }
-#endif
 
         /// <summary>
         /// Calculates performance directly from the exact per-channel judgement counts captured

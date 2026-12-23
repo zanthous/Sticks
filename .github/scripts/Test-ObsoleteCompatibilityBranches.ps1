@@ -13,20 +13,6 @@ $ErrorActionPreference = "Stop"
 # matching branch when Symbol is defined. A boundary is obsolete once both channels are on the same
 # side of it, and its conditional code must then be removed.
 $boundaries = @(
-    @{
-        # osu! 2026.1204.0 Tachyon: PerformanceCalculator.CreatePerformanceAttributes(IScoreInfo, Mod[], DifficultyAttributes).
-        # The ruleset API version did not change, so the boundary is identified from the source itself.
-        Symbol = "STICKS_RULESET_API_2026_1204"
-        UpstreamPath = "osu.Game/Rulesets/Difficulty/PerformanceCalculator.cs"
-        Marker = "CreatePerformanceAttributes(IScoreInfo score, Mod[] mods"
-    }
-    @{
-        # osu! 2026.1211.0 Tachyon (first released as 2026.1211.1): BeatmapUpdater takes a LocalCachedBeatmapMetadataSource instead of a Storage.
-        # Only the tests construct a BeatmapUpdater. The ruleset API version did not change.
-        Symbol = "STICKS_RULESET_API_2026_1211"
-        UpstreamPath = "osu.Game/Beatmaps/BeatmapUpdater.cs"
-        Marker = "LocalCachedBeatmapMetadataSource localMetadataCache"
-    }
 )
 
 if ([string]::IsNullOrWhiteSpace($LazerTag) -or [string]::IsNullOrWhiteSpace($TachyonTag)) {
